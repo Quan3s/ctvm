@@ -1,0 +1,669 @@
+import { spawn } from 'node:child_process';
+import { createServer } from 'node:net';
+import fs from 'node:fs';
+import puppeteer from 'puppeteer-core';
+import { solveAliyunPuzzle } from './aliyun-captcha.js';
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function isVisible(el) {
+  return !!(el && el.offsetParent !== null);
+}
+
+// Obscura: không await res.buffer() trong listener (làm slider captcha vô hình).
+// Chỉ lưu URL rồi tải ảnh bằng fetch khi cần giải.
+async function hydrateCaptchaBuffers(buffers, log = () => {}) {
+  for (const kind of ['back', 'shadow']) {
+    const url = buffers[`${kind}Url`];
+    if (!buffers[kind] && url) {
+      try {
+        const res = await fetch(url);
+        buffers[kind] = Buffer.from(await res.arrayBuffer());
+        buffers[`${kind}At`] = Date.now();
+      } catch (e) {
+        log(`⚠️ Không tải được ${kind}.png: ${e.message}`);
+      }
+    }
+  }
+}
+
+function findChrome(config = {}) {
+  const candidates = [
+    config.browserPath,
+    process.env.BROWSER_PATH,
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+    '/usr/bin/google-chrome',
+    '/usr/bin/google-chrome-stable',
+  ].filter(Boolean);
+  for (const p of candidates) if (fs.existsSync(p)) return p;
+  throw new Error('Không tìm thấy Chromium/Chrome. Cài hoặc đặt BROWSER_PATH.');
+}
+
+async function launchChrome({ headless = true, browserPath = '' } = {}, log = console.log) {
+  const executablePath = findChrome({ browserPath });
+  log(`🌐 Chrome: ${executablePath}`);
+  const args = [
+    '--no-sandbox',
+    '--disable-setuid-sandbox',
+    '--disable-blink-features=AutomationControlled',
+    '--disable-dev-shm-usage',
+    '--disable-gpu',
+    '--disable-software-rasterizer',
+    '--no-first-run',
+    '--no-default-browser-check',
+    '--disable-background-timer-throttling',
+    '--disable-backgrounding-occluded-windows',
+    '--disable-renderer-backgrounding',
+  ];
+  const extraArgs = String(process.env.VMOS_CHROME_ARGS || '').split(/\s+/).filter(Boolean);
+  args.push(...extraArgs);
+  if (extraArgs.length) log(`⚙️ Chrome extra args: ${extraArgs.join(' ')}`);
+  const browser = await puppeteer.launch({
+    executablePath,
+    headless: headless !== false,
+    defaultViewport: { width: 1280, height: 900 },
+    args,
+    ignoreDefaultArgs: ['--enable-automation'],
+    protocolTimeout: 180000,
+  });
+  log('✓ Chromium đã mở');
+  return browser;
+}
+
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const srv = createServer();
+    srv.unref();
+    srv.on('error', reject);
+    srv.listen(0, '127.0.0.1', () => {
+      const { port } = srv.address();
+      srv.close(() => resolve(port));
+    });
+  });
+}
+
+/**
+ * Lightpanda: browser headless siêu nhẹ (~100MB) qua CDP.
+ * Cần binary tại LIGHTPANDA_PATH (mặc định /opt/lightpanda/lightpanda).
+ */
+async function launchLightpanda({ binaryPath, log = console.log } = {}) {
+  const bin = binaryPath || process.env.LIGHTPANDA_PATH || '/opt/lightpanda/lightpanda';
+  if (!fs.existsSync(bin)) throw new Error(`Không tìm thấy Lightpanda: ${bin} (đặt LIGHTPANDA_PATH)`);
+  const port = await freePort();
+  const proc = spawn(bin, ['serve', '--host', '127.0.0.1', '--port', String(port)], { stdio: 'ignore' });
+  proc.on('exit', () => {});
+  const deadline = Date.now() + 15000;
+  let browser = null;
+  while (Date.now() < deadline && !browser) {
+    try {
+      browser = await puppeteer.connect({ browserURL: `http://127.0.0.1:${port}` });
+    } catch {
+      await sleep(300);
+    }
+  }
+  if (!browser) {
+    proc.kill('SIGKILL');
+    throw new Error('Không kết nối được Lightpanda CDP');
+  }
+  log(`⚡ Lightpanda: ${bin} (port ${port})`);
+  return {
+    browser,
+    isLight: true,
+    async close() {
+      try { await browser.disconnect(); } catch {}
+      try { proc.kill('SIGKILL'); } catch {}
+    },
+  };
+}
+
+/**
+ * Obscura: headless Rust + V8, giao tiếp CDP. Rất nhẹ (~30MB theo dự án).
+ * Cần binary tại OBSCURA_PATH (mặc định /opt/obscura/obscura).
+ */
+async function launchObscura({ binaryPath, log = console.log } = {}) {
+  const bin = binaryPath || process.env.OBSCURA_PATH || '/opt/obscura/obscura';
+  if (!fs.existsSync(bin)) throw new Error(`Không tìm thấy Obscura: ${bin} (đặt OBSCURA_PATH)`);
+  const port = await freePort();
+  const proc = spawn(bin, ['--stealth', 'serve', '--port', String(port)], { stdio: 'ignore' });
+  const deadline = Date.now() + 15000;
+  let browser = null;
+  while (Date.now() < deadline && !browser) {
+    try {
+      browser = await puppeteer.connect({ browserURL: `http://127.0.0.1:${port}` });
+    } catch {
+      await sleep(300);
+    }
+  }
+  if (!browser) {
+    proc.kill('SIGKILL');
+    throw new Error('Không kết nối được Obscura CDP');
+  }
+  log(`🦀 Obscura: ${bin} (port ${port})`);
+  return {
+    browser,
+    isLight: false,
+    isObscura: true,
+    async close() {
+      try { await browser.disconnect(); } catch {}
+      try { proc.kill('SIGKILL'); } catch {}
+    },
+  };
+}
+
+function parseAccount(input) {
+  if (!input) return null;
+  if (typeof input === 'object') {
+    const email = String(input.email || input.mobilePhone || '').trim();
+    const password = String(input.password || '').trim();
+    if (email && password) return { email, password };
+    return null;
+  }
+  const raw = String(input).trim();
+  if (!raw) return null;
+  const idx = raw.indexOf('|');
+  if (idx > 0) {
+    const email = raw.slice(0, idx).trim();
+    const password = raw.slice(idx + 1).trim();
+    if (email && password) return { email, password };
+  }
+  const parts = raw.split(':');
+  if (parts.length >= 2) {
+    const email = parts[0].trim();
+    const password = parts.slice(1).join(':').trim();
+    if (email && password) return { email, password };
+  }
+  return null;
+}
+
+async function ensureLoginDialog(page, log) {
+  let visible = await page.evaluate(() => {
+    const d = document.querySelector('#login-dialog');
+    return !!(d && d.offsetParent !== null);
+  });
+  if (!visible) {
+    log('🌐 Mở trang login VMOS...');
+    await page.goto('https://cloud.vmoscloud.com/', { waitUntil: 'domcontentloaded', timeout: 60000 });
+    await sleep(3000);
+    const clicked = await page.evaluate(() => {
+      const el = [...document.querySelectorAll('button, a, [role="button"]')].find((e) => {
+        if (!e.offsetParent) return false;
+        const text = (e.innerText || e.textContent || '').trim();
+        return /^(sign|log)\s*in$|^đăng\s*nhập$|^login$/i.test(text);
+      });
+      el?.click();
+      return el?.innerText?.trim() || null;
+    });
+    log(clicked ? `🖱️ Click "${clicked}"` : '⚠️ Không thấy nút Sign in, thử mở dialog trực tiếp');
+    await sleep(1500);
+  }
+  await page.waitForSelector('#login-dialog', { timeout: 20000 });
+  await page.waitForFunction(() => {
+    const d = document.querySelector('#login-dialog');
+    return !!(d && d.offsetParent !== null);
+  }, { timeout: 20000 });
+  await sleep(1000);
+}
+
+async function fillVisibleInput(page, selectors, value, { light = false } = {}) {
+  for (const sel of selectors) {
+    const els = await page.$$(sel);
+    for (const el of els) {
+      if (await el.evaluate(isVisible)) {
+        if (light) {
+          // Lightpanda cần event thật: focus + keyboard
+          await el.focus().catch(() => {});
+          await page.keyboard.type(value).catch(async () => {
+            await el.type(value).catch(() => {});
+          });
+        } else {
+          await el.click({ clickCount: 3 });
+          await el.type(value, { delay: 30 });
+        }
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+async function switchToPasswordLogin(page, log) {
+  // If password input already visible, no-op.
+  const hasPw = await page.evaluate(() => {
+    const dlg = document.querySelector('#login-dialog');
+    if (!dlg) return false;
+    return !![...dlg.querySelectorAll('input[type="password"]')].find((e) => e.offsetParent !== null);
+  });
+  if (hasPw) return;
+
+  const clicked = await page.evaluate(() => {
+    const dlg = document.querySelector('#login-dialog');
+    if (!dlg) return null;
+    const els = [...dlg.querySelectorAll('a, button, span, div, p')];
+    const target = els.find((e) => {
+      if (!e.offsetParent || e.children.length > 3) return false;
+      const t = (e.innerText || e.textContent || '').trim().toLowerCase();
+      return (t.includes('password') || t.includes('mật khẩu')) && t.length < 60;
+    });
+    if (target) { target.click(); return (target.innerText || '').trim(); }
+    // fallback: tabs
+    const tab = els.find((e) => {
+      if (!e.offsetParent) return false;
+      const t = (e.innerText || e.textContent || '').trim();
+      return /password login|đăng nhập mật khẩu|mật khẩu/i.test(t) && t.length < 40;
+    });
+    if (tab) { tab.click(); return (tab.innerText || '').trim(); }
+    return null;
+  });
+  if (clicked) {
+    log(`🔄 Chuyển sang login password: "${clicked}"`);
+    await sleep(1000);
+  }
+}
+
+async function ensureTosChecked(page, log) {
+  const checked = await page.evaluate(() => {
+    const dlg = document.querySelector('#login-dialog') || document;
+    const imgs = [...dlg.querySelectorAll('.tos img, .agreement img, [class*="tos"] img')];
+    if (!imgs.length) return true;
+    const last = imgs[imgs.length - 1];
+    // site toggles by swapping visibility/src; click if unchecked-looking
+    const style = window.getComputedStyle(last);
+    return style.display !== 'none' && style.visibility !== 'hidden';
+  });
+  if (!checked) {
+    await page.evaluate(() => {
+      const dlg = document.querySelector('#login-dialog') || document;
+      const img = dlg.querySelector('.tos img, .agreement img, [class*="tos"] img');
+      img?.click();
+    });
+    log('✓ Đã tick ToS');
+    await sleep(400);
+  }
+}
+
+async function waitForLoginResult(page, getCaptcha, timeoutMs = 45000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < timeoutMs) {
+    const state = (await getCaptcha()) || {};
+    const ib = state.imageBuffers || {};
+    if (state.initCaptcha && ib.back && ib.shadow) {
+      return { type: 'captcha', initCaptcha: state.initCaptcha, imageBuffers: ib };
+    }
+    const loggedIn = await page.evaluate(() => {
+      const token = localStorage.getItem('token');
+      const uid = localStorage.getItem('userId');
+      const dlg = document.querySelector('#login-dialog');
+      const dlgVisible = !!(dlg && dlg.offsetParent !== null);
+      return !!(token && uid) && !dlgVisible;
+    }).catch(() => false);
+    if (loggedIn) return { type: 'logged_in' };
+
+    const err = await page.evaluate(() => {
+      const dlg = document.querySelector('#login-dialog');
+      const text = (dlg?.innerText || '').slice(0, 500);
+      const m = text.match(/(wrong password|incorrect|not registered|too many|locked|disabled|error|sai|không đúng|chưa đăng ký|thất bại)[^\n]*/i);
+      return m ? m[0].trim() : null;
+    }).catch(() => null);
+    if (err) return { type: 'error', error: err };
+    await sleep(700);
+  }
+  return { type: 'timeout' };
+}
+
+async function clickLoginButton(page, { light = false } = {}) {
+  if (light) {
+    // bấm nút primary thật (Lightpanda cần mouse event)
+    const clicked = await page.evaluate(() => {
+      const dlg = document.querySelector('#login-dialog');
+      const btn = dlg?.querySelector('.el-button--primary') || [...(dlg?.querySelectorAll('button') || [])].find(b => b.offsetParent);
+      return btn ? (btn.innerText || '').trim() : null;
+    }).catch(() => null);
+    if (clicked) {
+      await page.click('#login-dialog .el-button--primary').catch(() => {});
+      return clicked;
+    }
+  }
+  return page.evaluate(() => {
+    const dlg = document.querySelector('#login-dialog') || document;
+    const btns = [...dlg.querySelectorAll('button, .el-button, [role="button"]')].filter(b => b.offsetParent !== null);
+    const btn = btns.find((b) => {
+      const t = (b.innerText || '').trim();
+      return /^(log\s*in|sign\s*in|login|đăng\s*nhập|login\s*\/\s*register)$/i.test(t) || (/login|đăng nhập|register/i.test(t) && t.length < 40);
+    }) || btns[0];
+    if (btn) { btn.click(); return (btn.innerText || '').trim(); }
+    return null;
+  });
+}
+
+async function waitForPasswordOrChallenge(page, getCaptcha, timeoutMs = 30000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < timeoutMs) {
+    const state = (await getCaptcha()) || {};
+    const ib = state.imageBuffers || {};
+    // Không phụ thuộc InitCaptcha: chỉ cần đủ ảnh back+shadow là giải được.
+    if (ib.back && ib.shadow) return { type: 'captcha', initCaptcha: state.initCaptcha, imageBuffers: ib };
+
+    const r = await page.evaluate(() => {
+      const dlg = document.querySelector('#login-dialog');
+      const visible = el => !!(el && el.offsetParent !== null);
+      const pw = [...(dlg?.querySelectorAll('input[type="password"]') || [])].find(visible);
+      const otp = [...(dlg?.querySelectorAll('input') || [])].find(e => visible(e) && (e.maxLength === 6 || e.getAttribute('maxlength') === '6' || /code|otp|verification/i.test(e.placeholder || '')));
+      const err = [...document.querySelectorAll('.el-message__content,.el-message,.el-form-item__error,.el-notification__content')]
+        .map(e => (e.innerText || '').trim()).filter(Boolean).join(' | ');
+      const loggedIn = !!localStorage.getItem('token') && !(dlg && visible(dlg));
+      return { hasPassword: !!pw, hasOtp: !!otp, err, loggedIn, text: (dlg?.innerText||'').slice(0,200) };
+    }).catch(() => ({}));
+    if (r.loggedIn) return { type: 'logged_in' };
+    if (r.hasPassword) return { type: 'password' };
+    if (r.hasOtp) return { type: 'otp' };
+    if (r.err && /not registered|chưa đăng ký|does not exist|no account/i.test(r.err)) return { type: 'error', error: r.err };
+    await sleep(700);
+  }
+  return { type: 'timeout' };
+}
+
+async function doPasswordLogin(page, { email, password }, { log, getCaptcha, resetCaptcha, maxCaptchaAttempts = 4, light = false }) {
+  await ensureLoginDialog(page, log);
+
+  const emailOk = await fillVisibleInput(page, [
+    '#login-dialog input[placeholder*="email" i]',
+    '#login-dialog input[placeholder*="mail" i]',
+    '#login-dialog input[type="text"]',
+    '#login-dialog input.el-input__inner',
+  ], email, { light });
+  if (!emailOk) throw new Error('Không tìm thấy ô email trong login dialog');
+  log(`✓ Đã điền email: ${email}`);
+  await ensureTosChecked(page, log);
+
+  // Step 1: submit email -> checkEmail. Existing account should reveal password field.
+  if (typeof resetCaptcha === 'function') resetCaptcha();
+  let clicked = await clickLoginButton(page, { light });
+  log(clicked ? `🖱️ Click "${clicked}"` : '⌨️ Enter để tiếp tục');
+  if (!clicked) await page.keyboard.press('Enter').catch(() => {});
+
+  let stage = await waitForPasswordOrChallenge(page, getCaptcha, 30000);
+  if (stage.type === 'captcha') {
+    log('🧩 Captcha xuất hiện sau bước email...');
+    const solved = await solveAliyunPuzzle(page, stage.imageBuffers, log, { maxAttempts: 3, powDelay: 6000 });
+    if (!solved?.success) throw new Error('Giải captcha thất bại: ' + (solved?.reason || 'unknown'));
+    log('✅ Captcha OK');
+    stage = await waitForPasswordOrChallenge(page, getCaptcha, 30000);
+  }
+  if (stage.type === 'error') throw new Error(`Login thất bại: ${stage.error}`);
+  if (stage.type === 'otp') {
+    throw new Error('VMOS đang yêu cầu OTP login (chưa có ô password). Account thường phải >= 10 phút tuổi thì VMOS mới cho login bằng password. Hãy thử lại sau.');
+  }
+  if (stage.type !== 'password' && stage.type !== 'logged_in') {
+    // Maybe UI already had password mode
+    await switchToPasswordLogin(page, log);
+  }
+
+  if (stage.type !== 'logged_in') {
+    const pwOk = await fillVisibleInput(page, [
+      '#login-dialog input[type="password"]',
+      '#login-dialog input[placeholder*="password" i]',
+      '#login-dialog input[placeholder*="mật khẩu" i]',
+    ], password, { light });
+    if (!pwOk) {
+      const diag = await page.evaluate(() => {
+        const dlg = document.querySelector('#login-dialog');
+        return {
+          inputs: [...(dlg?.querySelectorAll('input') || [])].filter(e => e.offsetParent !== null).map(e => ({ type: e.type, ph: e.placeholder, maxLength: e.maxLength })),
+          text: (dlg?.innerText || '').slice(0, 400),
+        };
+      }).catch(() => ({}));
+      throw new Error('Không tìm thấy ô password. Có thể VMOS đang yêu cầu OTP login. diag=' + JSON.stringify(diag));
+    }
+    log('✓ Đã điền password');
+    await ensureTosChecked(page, log);
+  }
+
+  for (let attempt = 0; attempt < maxCaptchaAttempts; attempt++) {
+    if (typeof resetCaptcha === 'function') resetCaptcha();
+    clicked = await clickLoginButton(page, { light });
+    log(clicked ? `🖱️ Click "${clicked}" (submit password)` : '⌨️ Enter để login');
+    if (!clicked) await page.keyboard.press('Enter').catch(() => {});
+
+    const r = await waitForLoginResult(page, getCaptcha, 30000);
+    if (r.type === 'logged_in') { log('✅ Login password thành công'); return; }
+    if (r.type === 'error') throw new Error(`Login thất bại: ${r.error}`);
+    if (r.type === 'captcha') {
+      log(`🧩 Captcha login xuất hiện (lần ${attempt + 1}/${maxCaptchaAttempts})...`);
+      const solved = await solveAliyunPuzzle(page, r.imageBuffers, log, { maxAttempts: 3, powDelay: 6000 });
+      if (!solved?.success) throw new Error('Giải captcha login thất bại: ' + (solved?.reason || 'unknown'));
+      log('✅ Captcha login OK');
+      const after = await waitForLoginResult(page, getCaptcha, 20000);
+      if (after.type === 'logged_in') { log('✅ Login password thành công'); return; }
+      if (after.type === 'error') throw new Error(`Login thất bại: ${after.error}`);
+      if (after.type === 'captcha') continue;
+      const hasToken = await page.evaluate(() => !!localStorage.getItem('token')).catch(() => false);
+      const dlgVisible = await page.evaluate(() => { const d = document.querySelector('#login-dialog'); return !!(d && d.offsetParent !== null); }).catch(() => true);
+      if (hasToken && !dlgVisible) { log('✅ Login password thành công'); return; }
+      continue;
+    }
+    const hasToken = await page.evaluate(() => !!localStorage.getItem('token')).catch(() => false);
+    const dlgVisible = await page.evaluate(() => { const d = document.querySelector('#login-dialog'); return !!(d && d.offsetParent !== null); }).catch(() => true);
+    if (hasToken && !dlgVisible) { log('✅ Login password thành công'); return; }
+    if (attempt === maxCaptchaAttempts - 1) throw new Error('Login timeout sau nhiều lần thử');
+  }
+  throw new Error('Login password thất bại');
+}
+
+export async function claimTrialForAccount(accountInput, config = {}, log = console.log) {
+  const account = parseAccount(accountInput);
+  if (!account) throw new Error('Account không hợp lệ. Cần "email|password" hoặc {email,password}');
+
+  // Mặc định Chrome: các browser siêu nhẹ chưa ổn định ở bước captcha/claim.
+  const browserMode = String(config.browser || process.env.VMOS_BROWSER || 'chrome').toLowerCase();
+  const browser = browserMode === 'lightpanda'
+    ? await launchLightpanda({ binaryPath: config.lightpandaPath, log })
+    : browserMode === 'obscura'
+      ? await launchObscura({ binaryPath: config.obscuraPath, log })
+      : await launchChrome({
+          headless: config.headless ?? (process.env.HEADLESS !== '0'),
+          browserPath: config.browserPath || process.env.BROWSER_PATH || '',
+        }, log);
+  const light = !!browser.isLight;
+
+  const imageBuffers = {};
+  let initCaptcha = null;
+  let claimTrialResult = null;
+  let sessionAuth = null;
+
+  try {
+    let page;
+    if (light || browser.isObscura) {
+      const pages = await browser.browser.pages().catch(() => []);
+      page = pages[0] || await browser.browser.newPage();
+    } else {
+      [page] = await browser.pages();
+    }
+    if (!page) throw new Error('Không tạo được page');
+
+    if (!light) {
+      await page.setViewport({ width: 1280, height: 800 });
+      await page.setUserAgent('Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36');
+    }
+    // Obscura/Lightpanda đã có stealth riêng; inject thêm có thể làm hỏng captcha.
+    if (!light && !browser.isObscura) {
+      await page.evaluateOnNewDocument(() => {
+        Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
+        window.chrome = { runtime: {} };
+        const origQuery = window.navigator.permissions.query;
+        window.navigator.permissions.query = (parameters) =>
+          parameters.name === 'notifications'
+            ? Promise.resolve({ state: Notification.permission })
+            : origQuery(parameters);
+      });
+    }
+
+    if (process.env.VMOS_BLOCK_RESOURCES === '1') {
+      await page.setRequestInterception(true);
+      page.on('request', (req) => {
+        const type = req.resourceType();
+        const url = req.url();
+        const isCaptcha = /captcha|back\.png|shadow\.png/i.test(url);
+        if (!isCaptcha && (type === 'image' || type === 'font' || type === 'media')) {
+          req.abort().catch(() => {});
+        } else {
+          req.continue().catch(() => {});
+        }
+      });
+      log('⚙️ Đã bật chặn ảnh/font/media (trừ captcha) để giảm RAM');
+    }
+
+    page.on('response', async (res) => {
+      const url = res.url();
+      try {
+        if (/\/back\.png/.test(url)) {
+          imageBuffers.backAt = Date.now();
+          imageBuffers.backUrl = url;
+          if (!browser.isObscura) imageBuffers.back = await res.buffer();
+        } else if (/\/shadow\.png/.test(url)) {
+          imageBuffers.shadowAt = Date.now();
+          imageBuffers.shadowUrl = url;
+          if (!browser.isObscura) imageBuffers.shadow = await res.buffer();
+        }
+        if (/captcha.*aliyuncs\.com/.test(url) && res.request().method() === 'POST') {
+          const pd = res.request().postData() || '';
+          if (pd.includes('Action=InitCaptcha')) {
+            initCaptcha = await res.json();
+            log('✓ InitCaptcha');
+          }
+        }
+        if (/\/vcpcloud\/api\//.test(url)) {
+          const body = await res.text().catch(() => '');
+          if (/\/newUserBenefits\/claimTrial/.test(url)) {
+            try { claimTrialResult = JSON.parse(body); } catch { claimTrialResult = { raw: body.slice(0, 500) }; }
+          }
+          try {
+            const data = JSON.parse(body)?.data;
+            if (data?.token && data?.userId) {
+              sessionAuth = { token: data.token, userId: data.userId, customerId: data.customerId, mobilePhone: data.mobilePhone };
+            }
+          } catch {}
+        }
+      } catch {}
+    });
+
+    await doPasswordLogin(page, account, {
+      log,
+      light,
+      getCaptcha: async () => { await hydrateCaptchaBuffers(imageBuffers, log); return { initCaptcha, imageBuffers }; },
+      resetCaptcha: () => { initCaptcha = null; imageBuffers.back = null; imageBuffers.shadow = null; imageBuffers.backUrl = null; imageBuffers.shadowUrl = null; },
+    });
+
+    // capture localStorage token as fallback
+    if (!sessionAuth?.token) {
+      const local = await page.evaluate(() => ({
+        token: localStorage.getItem('token'),
+        userId: localStorage.getItem('userId'),
+        customerId: localStorage.getItem('customerId'),
+        mobilePhone: localStorage.getItem('mobilePhone') || localStorage.getItem('account'),
+      })).catch(() => null);
+      if (local?.token) sessionAuth = local;
+    }
+
+    // Claim trial
+    log('🎁 Mở trang New User Benefits...');
+    await page.goto('https://cloud.vmoscloud.com/new-user-benefits', { waitUntil: 'domcontentloaded', timeout: 60000 });
+    await sleep(5000);
+
+    try {
+      await page.waitForFunction(() => {
+        const btn = document.querySelector('.nb-benefit-trial button');
+        if (!btn) return false;
+        const text = (btn.innerText || '').trim();
+        return /claim now|去领取|view now|去查看|claimed|已领取/i.test(text);
+      }, { timeout: 20000 });
+    } catch {}
+
+    const trialState = await page.evaluate(() => {
+      const btn = document.querySelector('.nb-benefit-trial button');
+      return btn ? {
+        text: (btn.innerText || '').trim(),
+        disabled: !!btn.disabled,
+        className: btn.className || '',
+      } : null;
+    });
+    log('🎁 Trial button: ' + JSON.stringify(trialState));
+
+    if (!trialState) {
+      const bodyText = await page.evaluate(() => (document.body?.innerText || '').slice(0, 500)).catch(() => '');
+      throw new Error('Không thấy nút trial. Page: ' + bodyText);
+    }
+
+    let claimed = false;
+    let alreadyClaimed = false;
+    if (/view now|去查看|claimed|已领取/i.test(trialState.text)) {
+      alreadyClaimed = true;
+      log('✓ Trial đã được claim trước đó');
+    } else if (trialState.disabled) {
+      throw new Error('Nút trial bị disabled: ' + JSON.stringify(trialState));
+    } else {
+      claimTrialResult = null;
+      await page.evaluate(() => document.querySelector('.nb-benefit-trial button')?.click());
+      log('🖱️ Đã click Claim now, chờ API claimTrial...');
+      let solvedClaim = 0;
+      let reclicked = false;
+      for (let i = 0; i < 180; i++) {
+        if (claimTrialResult !== null) break;
+        await hydrateCaptchaBuffers(imageBuffers, log);
+        // Captcha chặn claim -> giải rồi thử lại
+        if (imageBuffers.back && imageBuffers.shadow && solvedClaim < 3) {
+          solvedClaim++;
+          log(`🧩 Captcha chặn claim (lần ${solvedClaim}/3), giải...`);
+          const solved = await solveAliyunPuzzle(page, imageBuffers, log, { maxAttempts: 3, powDelay: 6000 });
+          initCaptcha = null;
+          imageBuffers.back = null;
+          imageBuffers.shadow = null;
+          imageBuffers.backUrl = null;
+          imageBuffers.shadowUrl = null;
+          if (!solved?.success) throw new Error('Giải captcha claim thất bại: ' + (solved?.reason || 'unknown'));
+          log('✅ Captcha claim OK');
+          await sleep(2500);
+          if (!reclicked) {
+            reclicked = true;
+            // Ưu tiên click chuột thật; fallback JS click.
+            try {
+              await page.click('.nb-benefit-trial button', { delay: 50 });
+              log('🖱️ Click lại Claim now (chuột thật) sau captcha...');
+            } catch {
+              await page.evaluate(() => document.querySelector('.nb-benefit-trial button')?.click());
+              log('🖱️ Click lại Claim now (JS) sau captcha...');
+            }
+          }
+          continue;
+        }
+        await sleep(500);
+      }
+      if (!claimTrialResult || claimTrialResult.code !== 200) {
+        throw new Error('Claim trial thất bại: ' + JSON.stringify(claimTrialResult));
+      }
+      claimed = true;
+      log('✅ Claim trial OK: ' + JSON.stringify(claimTrialResult.data || claimTrialResult).slice(0, 500));
+      await sleep(2000);
+    }
+
+    const after = await page.evaluate(() => ({
+      buttonText: (document.querySelector('.nb-benefit-trial button')?.innerText || '').trim(),
+      successVisible: !!document.querySelector('.nb-success-dialog'),
+      dialogText: (document.querySelector('.nb-success-dialog')?.innerText || '').slice(0, 300),
+    })).catch(() => null);
+
+    return {
+      ok: true,
+      email: account.email,
+      claimed,
+      alreadyClaimed,
+      claimResult: claimTrialResult,
+      after,
+      auth: sessionAuth ? { userId: sessionAuth.userId || null, mobilePhone: sessionAuth.mobilePhone || null } : null,
+    };
+  } finally {
+    await browser.close().catch(() => {});
+  }
+}
+
+export { parseAccount };
