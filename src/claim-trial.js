@@ -607,6 +607,17 @@ export async function claimTrialForAccount(accountInput, config = {}, log = cons
       log('⚙️ Đã bật chặn ảnh/font/media (trừ captcha) để giảm RAM');
     }
 
+    page.on('request', (req) => {
+      if (process.env.CLAIM_DEBUG === '1' && /\/newUserBenefits\/claimTrial/.test(req.url())) {
+        const h = req.headers();
+        const pick = {};
+        for (const k of ['token','userid','clienttype','appversion','requestsource','suppliertype','x-tenant','content-type','accept-language','origin','referer']) {
+          if (h[k] !== undefined) pick[k] = h[k];
+        }
+        log('🧪 claimTrial request headers: ' + JSON.stringify(pick));
+        log('🧪 claimTrial request body: ' + String(req.postData() || '').slice(0, 600));
+      }
+    });
     page.on('response', async (res) => {
       const url = res.url();
       try {
@@ -727,6 +738,9 @@ export async function claimTrialForAccount(accountInput, config = {}, log = cons
       log('🖱️ Đã click Claim now, chờ API claimTrial...');
       let solvedClaim = 0;
       let reclicked = false;
+      let round3316 = 0;
+      let done3316 = false;
+      while (!done3316) {
       for (let i = 0; i < 180; i++) {
         if (claimTrialResult !== null) break;
         await hydrateCaptchaBuffers(imageBuffers, log);
@@ -782,6 +796,22 @@ export async function claimTrialForAccount(accountInput, config = {}, log = cons
           continue;
         }
         await sleep(500);
+      }
+      // 3316 = "Too many people are claiming" -> thử lại sau
+      if (claimTrialResult?.code === 3316 && round3316 < 2) {
+        round3316++;
+        log(`⏳ VMOS báo quá tải claim (3316) - thử lại lần ${round3316 + 1} sau 20s...`);
+        claimTrialResult = null;
+        reclicked = false;
+        solvedClaim = 0;
+        await sleep(20000);
+        await page.click('.nb-benefit-trial button', { delay: 50 }).catch(async () => {
+          await page.evaluate(() => document.querySelector('.nb-benefit-trial button')?.click());
+        });
+        log('🖱️ Click lại Claim now sau 3316...');
+        continue;
+      }
+      done3316 = true;
       }
       if (!claimTrialResult || claimTrialResult.code !== 200) {
         throw new Error('Claim trial thất bại: ' + JSON.stringify(claimTrialResult));
