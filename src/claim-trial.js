@@ -623,6 +623,33 @@ export async function claimTrialForAccount(accountInput, config = {}, log = cons
       await page.setViewport({ width: 1280, height: 800 });
       await page.setUserAgent('Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36');
     }
+    // Bắt captchaVerifyParam do chính captcha instance của site sinh ra.
+    await page.evaluateOnNewDocument(() => {
+      try {
+        let real = null;
+        let wrapped = null;
+        Object.defineProperty(window, 'initAliyunCaptcha', {
+          configurable: true,
+          get() { return wrapped; },
+          set(fn) {
+            real = fn;
+            wrapped = function (opts) {
+              try {
+                const cb = opts && opts.captchaVerifyCallback;
+                if (cb) {
+                  opts.captchaVerifyCallback = async function (param) {
+                    window.__ctvmCaptchaParam = param;
+                    return cb(param);
+                  };
+                }
+              } catch (e) { /* ignore */ }
+              return real(opts);
+            };
+          },
+        });
+      } catch (e) { /* ignore */ }
+    });
+
     // Obscura/Lightpanda đã có stealth riêng; inject thêm có thể làm hỏng captcha.
     if (!light && !browser.isObscura) {
       await page.evaluateOnNewDocument(() => {
@@ -822,6 +849,30 @@ export async function claimTrialForAccount(accountInput, config = {}, log = cons
           if (!solved?.success) throw new Error('Giải captcha claim thất bại: ' + (solved?.reason || 'user chưa giải đúng'));
           log('✅ Captcha claim OK');
           await sleep(2500);
+          // Một số browser nhẹ không chạy callback claim của site -> tự gọi API.
+          if (claimTrialResult === null) {
+            const param = await page.evaluate(() => window.__ctvmCaptchaParam).catch(() => null);
+            if (param) {
+              log('🔁 Site không bắn claimTrial - tự gọi API bằng captcha param của page...');
+              const raw = await page.evaluate(async (p) => {
+                const token = localStorage.getItem('token');
+                const userId = localStorage.getItem('userId');
+                const res = await fetch('https://api.vmoscloud.com/vcpcloud/api/newUserBenefits/claimTrial', {
+                  method: 'POST',
+                  headers: {
+                    'content-type': 'application/json', token, userId,
+                    clientType: 'web', appVersion: '312070331',
+                    requestsource: 'wechat-miniapp', SupplierType: '0',
+                    'X-Tenant': 'vmoscloud', 'Accept-Language': 'en',
+                  },
+                  body: JSON.stringify({ captchaVerifyParam: p }),
+                });
+                return await res.text();
+              }, param).catch((e) => String(e));
+              try { claimTrialResult = JSON.parse(raw); } catch { claimTrialResult = { raw: String(raw).slice(0, 300) }; }
+              log('🧾 claimTrial tự gọi: ' + JSON.stringify(claimTrialResult).slice(0, 300));
+            }
+          }
           if (!reclicked) {
             reclicked = true;
             // Ưu tiên click chuột thật; fallback JS click.

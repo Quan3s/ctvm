@@ -199,6 +199,17 @@ Cách hoạt động: content script chạy trên trang VMOS, mở trang benefit
 
 > Một trang HTML/JS thường (không phải extension) không thể claim: captcha param chỉ hợp lệ trong context captcha của chính trang VMOS, và same-origin policy chặn truy cập session.
 
+## Bookmarklet (không cài gì, Android Firefox/PC)
+
+`bookmarklet/index.html` chứa bookmarklet tạo từ `extension/content.js`:
+
+1. Mở `bookmarklet/index.html` (có thể host trên GitHub Pages hoặc mở local).
+2. Giữ link **CTVM Claim** → copy link → tạo bookmark mới.
+3. Mở `cloud.vmoscloud.com`, chạy bookmark → panel hiện ra → bấm Claim.
+
+Chrome Android không hỗ trợ bookmarklet; dùng Firefox. Chrome/Edge/Firefox trên PC đều chạy.
+Regenerate: `node bookmarklet/build.mjs`.
+
 ## Android APK (HTML/JS trong WebView, không cần server)
 
 `android/` là app WebView tối giản (không Gradle, build bằng SDK tools):
