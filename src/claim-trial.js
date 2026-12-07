@@ -932,4 +932,145 @@ export async function claimTrialForAccount(accountInput, config = {}, log = cons
   }
 }
 
-export { parseAccount };
+export { parseAccount, claimTrialCaptchaOnly };
+
+// ============================================================
+// CAPTCHA-ONLY: chỉ load captcha (trang trắng), claim bằng API HTTP
+// ============================================================
+const CAPTCHA_WIDGET_HTML = `<!doctype html><html><head><meta charset="utf-8"></head><body>
+<div id="cap"></div>
+<script src="https://o.alicdn.com/captcha-frontend/aliyunCaptcha/AliyunCaptcha.js"></script>
+<script>
+window.__ctvmParam = null;
+window.__ctvmInstance = null;
+initAliyunCaptcha({
+  SceneId: "5jvar3wp", prefix: "69r0rc", mode: "popup", element: "#cap", region: "sgp",
+  captchaVerifyCallback: async function (p) { window.__ctvmParam = p; return { captchaResult: true, bizResult: true }; },
+  onBizResultCallback: function () {},
+  getInstance: function (i) { window.__ctvmInstance = i; },
+  slideStyle: { width: 360, height: 40 }, language: "en",
+});
+</script></body></html>`;
+
+async function claimTrialCaptchaOnly(accountInput, config = {}, log = console.log) {
+  const account = parseAccount(accountInput);
+  if (!account) throw new Error('Account không hợp lệ. Cần "email|password"');
+
+  const auth = await apiLogin(account, log);
+  const info = await apiTrialInfo(auth, log).catch(() => null);
+  if (info && (info.trialClaimed === true || info.trialAvailable === false)) {
+    log('✓ Trial đã claim trước đó (API)');
+    return { ok: true, email: account.email, claimed: false, alreadyClaimed: true, claimResult: null, after: null, auth: { userId: auth.userId || null, mobilePhone: auth.mobilePhone || null } };
+  }
+
+  const browserMode = String(config.browser || process.env.VMOS_BROWSER || 'chrome').toLowerCase();
+  const browser = browserMode === 'lightpanda'
+    ? await launchLightpanda({ binaryPath: config.lightpandaPath, log })
+    : browserMode === 'obscura'
+      ? await launchObscura({ binaryPath: config.obscuraPath, log })
+      : await launchChrome({ headless: config.headless ?? (process.env.HEADLESS !== '0'), browserPath: config.browserPath || process.env.BROWSER_PATH || '' }, log);
+  const light = !!browser.isLight;
+
+  const imageBuffers = {};
+  let initCaptcha = null;
+
+  try {
+    let page;
+    if (light || browser.isObscura) {
+      const pages = await browser.browser.pages().catch(() => []);
+      page = pages[0] || await browser.browser.newPage();
+    } else {
+      [page] = await browser.pages();
+    }
+    if (!page) throw new Error('Không tạo được page');
+    if (!light) {
+      await page.setViewport({ width: 1280, height: 800 });
+      await page.setUserAgent('Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36');
+    }
+
+    page.on('response', async (res) => {
+      const url = res.url();
+      try {
+        if (/\/back\.png/.test(url)) { imageBuffers.backAt = Date.now(); imageBuffers.backUrl = url; if (!browser.isObscura) imageBuffers.back = await res.buffer(); }
+        else if (/\/shadow\.png/.test(url)) { imageBuffers.shadowAt = Date.now(); imageBuffers.shadowUrl = url; if (!browser.isObscura) imageBuffers.shadow = await res.buffer(); }
+        if (/captcha.*aliyuncs\.com/.test(url) && res.request().method() === 'POST') {
+          const pd = res.request().postData() || '';
+          if (pd.includes('Action=InitCaptcha')) { initCaptcha = await res.json(); log('✓ InitCaptcha'); }
+        }
+      } catch { /* ignore */ }
+    });
+
+    let claimResult = null;
+    for (let round = 1; round <= 3; round++) {
+      log(`🔁 Captcha-only lần ${round}/3`);
+      imageBuffers.back = null; imageBuffers.shadow = null; imageBuffers.backUrl = null; imageBuffers.shadowUrl = null;
+      initCaptcha = null;
+      await page.setContent(CAPTCHA_WIDGET_HTML, { waitUntil: 'domcontentloaded' });
+      let ready = false;
+      for (let i = 0; i < 60; i++) {
+        if (await page.evaluate(() => !!window.__ctvmInstance).catch(() => false)) { ready = true; break; }
+        await sleep(500);
+      }
+      if (!ready) throw new Error('Captcha widget không khởi tạo được');
+      await page.evaluate(() => window.__ctvmInstance.show());
+      const deadline = Date.now() + 25000;
+      while ((!imageBuffers.back || !imageBuffers.shadow) && !(imageBuffers.backUrl && imageBuffers.shadowUrl) && Date.now() < deadline) await sleep(500);
+      await hydrateCaptchaBuffers(imageBuffers, log);
+
+      let solved;
+      if (typeof config.requestCaptchaOffset === 'function') {
+        log('🧩 Chờ user giải captcha qua API...');
+        const geom = await page.evaluate(() => {
+          const img = document.querySelector('#aliyunCaptcha-img');
+          const body = document.querySelector('#aliyunCaptcha-sliding-body');
+          const slider = document.querySelector('#aliyunCaptcha-sliding-slider');
+          const puzzle = document.querySelector('#aliyunCaptcha-puzzle');
+          return {
+            imgWidth: img ? img.getBoundingClientRect().width : null,
+            trackWidth: body && slider ? body.getBoundingClientRect().width - slider.getBoundingClientRect().width : null,
+            puzzleWidth: puzzle ? puzzle.getBoundingClientRect().width : null,
+          };
+        }).catch(() => ({}));
+        const suggestedOffset = await suggestOffset(imageBuffers.back, imageBuffers.shadow, geom, log).catch(() => null);
+        const pieceTarget = await config.requestCaptchaOffset({ back: imageBuffers.back, shadow: imageBuffers.shadow, attempt: round, suggestedOffset, ...geom });
+        solved = await dragToPieceTarget(page, pieceTarget, log);
+      } else {
+        log('🧩 Auto-solve captcha...');
+        solved = await solveAliyunPuzzle(page, imageBuffers, log, { maxAttempts: 3, powDelay: 6000 });
+      }
+      if (!solved?.success) throw new Error('Giải captcha thất bại: ' + (solved?.reason || 'unknown'));
+
+      const param = await page.evaluate(() => window.__ctvmParam).catch(() => null);
+      if (!param) throw new Error('Không lấy được captchaVerifyParam sau khi giải');
+      log(`✅ Có captchaVerifyParam (${param.length} ký tự) - gọi claimTrial...`);
+
+      const res = await fetch(`${API_BASE}/newUserBenefits/claimTrial`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json', token: auth.token, userId: String(auth.userId || 0),
+          clientType: 'web', appVersion: '312070331', requestsource: 'wechat-miniapp',
+          SupplierType: '0', 'X-Tenant': 'vmoscloud', 'Accept-Language': 'en',
+          Origin: 'https://cloud.vmoscloud.com', Referer: 'https://cloud.vmoscloud.com/',
+        },
+        body: JSON.stringify({ captchaVerifyParam: param }),
+      });
+      claimResult = await res.json().catch(() => ({ code: res.status }));
+      log('🧾 claimTrial: ' + JSON.stringify(claimResult).slice(0, 300));
+      if (claimResult.code === 200) break;
+      if (claimResult.code !== 3316) break;
+      log('⏳ VMOS quá tải claim (3316) - thử lại sau 20s với captcha mới...');
+      await sleep(20000);
+    }
+
+    if (!claimResult || claimResult.code !== 200) {
+      throw new Error('Claim trial thất bại: ' + JSON.stringify(claimResult));
+    }
+    return {
+      ok: true, email: account.email, claimed: true, alreadyClaimed: false,
+      claimResult, after: null,
+      auth: { userId: auth.userId || null, mobilePhone: auth.mobilePhone || null },
+    };
+  } finally {
+    await browser.close().catch(() => {});
+  }
+}

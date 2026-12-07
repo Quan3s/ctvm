@@ -5,7 +5,7 @@ import os from 'node:os';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { claimTrialForAccount, parseAccount } from './claim-trial.js';
+import { claimTrialForAccount, claimTrialCaptchaOnly, parseAccount } from './claim-trial.js';
 
 const app = express();
 app.disable('x-powered-by');
@@ -83,11 +83,11 @@ function enqueue(task) {
   });
 }
 
-async function claimWithRetry(account, config, log, attempts = MAX_ATTEMPTS) {
+async function claimWithRetry(account, config, log, runner = claimTrialForAccount, attempts = MAX_ATTEMPTS) {
   let lastErr;
   for (let i = 1; i <= attempts; i++) {
     try {
-      return await claimTrialForAccount(account, config, log);
+      return await runner(account, config, log);
     } catch (err) {
       lastErr = err;
       log(`[retry ${i}/${attempts}] ${parseAccount(account)?.email || '?'}: ${err.message || err}`);
@@ -129,6 +129,7 @@ function buildConfig(req) {
     useWarp: b.useWarp ?? (process.env.WARP_ENABLED === 'true'),
     hybrid: b.hybrid ?? (process.env.CLAIM_HYBRID !== '0'),
     manual: !!b.manual,
+    captchaOnly: !!b.captchaOnly,
   };
 }
 
@@ -166,6 +167,17 @@ app.post(['/claim-trial', '/claim', '/trial'], requireKey, async (req, res) => {
   }
 
   const config = buildConfig(req);
+
+  if (config.captchaOnly) {
+    if (accounts.length !== 1) return res.status(400).json({ ok: false, error: 'captchaOnly chỉ hỗ trợ 1 account mỗi request' });
+    const email = parseAccount(accounts[0])?.email || null;
+    try {
+      const result = await enqueue(() => claimWithRetry(accounts[0], config, (m) => console.log(`[claim:${email}] ${m}`), claimTrialCaptchaOnly));
+      return res.json(result);
+    } catch (err) {
+      return res.status(500).json({ ok: false, email, error: err.message || String(err) });
+    }
+  }
 
   if (config.manual) {
     if (accounts.length !== 1) {

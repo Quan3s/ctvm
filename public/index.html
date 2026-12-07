@@ -51,6 +51,10 @@
     <label for="account">Account (email|password)</label>
     <textarea id="account" placeholder="email@example.com|password123"></textarea>
     <div style="height:10px"></div>
+    <label style="display:flex;gap:8px;align-items:center;color:#e8e8ea;font-size:13px">
+      <input type="checkbox" id="lightMode" checked /> Chế độ nhẹ (chỉ load captcha, ít RAM)
+    </label>
+    <div style="height:10px"></div>
     <button id="claimBtn">Claim trial</button>
     <div id="status"></div>
     <div id="result"></div>
@@ -102,7 +106,9 @@ $('claimBtn').onclick = async () => {
   setResult('');
   setStatus('Đang login + mở benefits...');
   try {
-    const data = await post('/claim-trial', { account, manual: true }, key);
+    const light = $('lightMode').checked;
+    const body = light ? { account, captchaOnly: true } : { account, manual: true };
+    const data = await post('/claim-trial', body, key);
     if (data.status === 'captcha_required') return showCaptcha(data);
     setStatus(data.ok ? 'Xong.' : 'Lỗi.');
     setResult(data, !data.ok);

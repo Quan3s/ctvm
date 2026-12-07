@@ -12,6 +12,18 @@ npm start
 
 Cần Chromium/Chrome (`BROWSER_PATH`) hoặc để mặc định tìm trong hệ thống.
 
+## Chế độ captcha-only (ít RAM nhất)
+
+`{"captchaOnly":true}`: không load SPA VMOS – chỉ mở trang trắng chứa captcha Aliyun (`region: sgp`), auto-solver giải, lấy `captchaVerifyParam` rồi gọi `claimTrial` bằng HTTP. Đo thực tế: **~237MB RAM**, ~15s/lần với Chrome headless-shell single-process.
+
+```bash
+curl -X POST http://localhost:3001/claim-trial \
+  -H "Content-Type: application/json" -H "x-api-key: asynctas" \
+  -d '{"account":"email|password","captchaOnly":true}'
+```
+
+Lưu ý: `3316 Too many people are claiming` là rate-limit theo IP của VMOS – cần IP khác (proxy/WARP) nếu bị liên tục.
+
 ## Web UI (dùng trên Android không cần cài gì)
 
 Mở thẳng URL của service (ví dụ `https://ctvm-production.up.railway.app`) trên Chrome/Android:
