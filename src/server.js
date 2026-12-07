@@ -2,6 +2,7 @@ import 'dotenv/config';
 import express from 'express';
 import fs from 'node:fs';
 import os from 'node:os';
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { claimTrialForAccount, parseAccount } from './claim-trial.js';
@@ -48,6 +49,10 @@ function ramConcurrency() {
 
 let active = 0;
 const queue = [];
+
+// ---- phiên captcha cho user tự giải qua API ----
+const CAPTCHA_TTL_MS = Math.max(30000, Number(process.env.CAPTCHA_TTL_MS || 300000));
+const captchaSessions = new Map();
 
 function pump() {
   const limit = ramConcurrency();
@@ -120,6 +125,7 @@ function buildConfig(req) {
     lightpandaPath: b.lightpandaPath || process.env.LIGHTPANDA_PATH || '',
     obscuraPath: b.obscuraPath || process.env.OBSCURA_PATH || '',
     useWarp: b.useWarp ?? (process.env.WARP_ENABLED === 'true'),
+    manual: !!b.manual,
   };
 }
 
@@ -158,6 +164,71 @@ app.post(['/claim-trial', '/claim', '/trial'], requireKey, async (req, res) => {
 
   const config = buildConfig(req);
 
+  if (config.manual) {
+    if (accounts.length !== 1) {
+      return res.status(400).json({ ok: false, error: 'manual chỉ hỗ trợ 1 account mỗi request' });
+    }
+    const email = parseAccount(accounts[0])?.email || null;
+    const log = (m) => console.log(`[claim:${email}] ${m}`);
+
+    let captureResolve;
+    const captureReady = new Promise((r) => { captureResolve = r; });
+    config.requestCaptchaOffset = (info) => new Promise((resolve, reject) => {
+      captureResolve({ info, resolve, reject });
+    });
+
+    const claim = enqueue(() => claimWithRetry(accounts[0], config, log))
+      .then((result) => ({ type: 'done', result }))
+      .catch((err) => ({ type: 'error', error: err.message || String(err) }));
+
+    const outcome = await Promise.race([
+      captureReady.then((c) => ({ type: 'captcha', capture: c })),
+      claim,
+    ]);
+
+    if (outcome.type === 'done') return res.json(outcome.result);
+    if (outcome.type === 'error') return res.status(500).json({ ok: false, email, error: outcome.error });
+
+    const { info, resolve, reject } = outcome.capture;
+    const id = randomUUID();
+    const timer = setTimeout(() => {
+      captchaSessions.delete(id);
+      reject(new Error('captcha timeout'));
+    }, CAPTCHA_TTL_MS);
+    timer.unref?.();
+
+    captchaSessions.set(id, {
+      id,
+      info,
+      createdAt: Date.now(),
+      expiresAt: Date.now() + CAPTCHA_TTL_MS,
+      submit(offset) {
+        clearTimeout(timer);
+        resolve(offset);
+      },
+      cancel() {
+        clearTimeout(timer);
+        reject(new Error('captcha cancelled'));
+      },
+      claim,
+    });
+
+    return res.json({
+      ok: true,
+      status: 'captcha_required',
+      id,
+      email,
+      attempt: info.attempt,
+      imageWidth: info.imgWidth,
+      trackWidth: info.trackWidth,
+      suggestedOffset: info.suggestedOffset ?? null,
+      back: info.back.toString('base64'),
+      shadow: info.shadow.toString('base64'),
+      expiresInMs: CAPTCHA_TTL_MS,
+      hint: 'POST /captcha/{id} {"offset": <px>} hoặc {"ratio": 0..1}; offset là vị trí piece trên ảnh (0..imageWidth)',
+    });
+  }
+
   if (accounts.length === 1) {
     try {
       const result = await enqueue(() => claimWithRetry(accounts[0], config, (m) => console.log(`[claim] ${m}`)));
@@ -176,6 +247,52 @@ app.post(['/claim-trial', '/claim', '/trial'], requireKey, async (req, res) => {
   })));
   const ok = results.filter((r) => r && r.ok).length;
   return res.json({ ok: ok === results.length, total: results.length, success: ok, failed: results.length - ok, results });
+});
+
+app.get('/captcha/:id', (req, res) => {
+  const s = captchaSessions.get(req.params.id);
+  if (!s) return res.status(404).json({ ok: false, error: 'captcha session không tồn tại hoặc đã hết hạn' });
+  return res.json({
+    ok: true,
+    id: s.id,
+    attempt: s.info.attempt,
+    imageWidth: s.info.imgWidth,
+    trackWidth: s.info.trackWidth,
+    suggestedOffset: s.info.suggestedOffset ?? null,
+    back: s.info.back.toString('base64'),
+    shadow: s.info.shadow.toString('base64'),
+    expiresAt: s.expiresAt,
+  });
+});
+
+app.post('/captcha/:id', async (req, res) => {
+  const s = captchaSessions.get(req.params.id);
+  if (!s) return res.status(404).json({ ok: false, error: 'captcha session không tồn tại hoặc đã hết hạn' });
+  const body = req.body || {};
+  const width = Number(s.info.imgWidth) || 300;
+  let offset = Number(body.offset);
+  if (body.ratio != null) offset = Number(body.ratio) * width;
+  if (!Number.isFinite(offset) || offset < 0) {
+    return res.status(400).json({ ok: false, error: 'Thiếu offset hợp lệ (px) hoặc ratio 0..1' });
+  }
+  offset = Math.min(offset, width);
+  captchaSessions.delete(s.id);
+  s.submit(offset);
+  const outcome = await s.claim;
+  if (outcome.type === 'done') return res.json(outcome.result);
+  return res.status(500).json({ ok: false, error: outcome.error });
+});
+
+app.delete('/captcha/:id', (req, res) => {
+  const s = captchaSessions.get(req.params.id);
+  if (!s) return res.status(404).json({ ok: false, error: 'captcha session không tồn tại' });
+  captchaSessions.delete(s.id);
+  s.cancel();
+  return res.json({ ok: true, cancelled: s.id });
+});
+
+app.get('/captcha', (_req, res) => {
+  res.json({ ok: true, pending: [...captchaSessions.values()].map((s) => ({ id: s.id, attempt: s.info.attempt, createdAt: s.createdAt, expiresAt: s.expiresAt })) });
 });
 
 export async function startClaimServer() {

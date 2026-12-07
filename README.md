@@ -43,6 +43,60 @@ Kết quả thành công:
 
 - `GET /health`: trạng thái queue + RAM + concurrency.
 
+## Captcha thủ công (user tự giải qua API)
+
+Khi auto-solve lỗi, user có thể tự kéo captcha qua API (browser vẫn chạy ẩn trên server, user không cần mở browser):
+
+**1. Bắt đầu claim ở chế độ manual**
+
+```bash
+curl -X POST http://localhost:3001/claim-trial \
+  -H "Content-Type: application/json" \
+  -H "x-api-key: asynctas" \
+  -d '{"account":"email@example.com|password123","manual":true}'
+```
+
+Trả về:
+
+```json
+{
+  "ok": true,
+  "status": "captcha_required",
+  "id": "19ae60f0-...",
+  "imageWidth": 300,
+  "trackWidth": 260,
+  "suggestedOffset": 150.35,
+  "back": "<base64 png>",
+  "shadow": "<base64 png>",
+  "expiresInMs": 300000
+}
+```
+
+- `back`: ảnh nền captcha (có gap)
+- `shadow`: ảnh miếng puzzle
+- `suggestedOffset`: offset solver gợi ý (px trên ảnh)
+- `imageWidth`/`trackWidth`: kích thước ảnh và track thật
+
+**2. User kéo slider trên web của mình rồi gửi offset**
+
+```bash
+curl -X POST http://localhost:3001/captcha/<id> \
+  -H "Content-Type: application/json" \
+  -d '{"offset": 150.35}'
+# hoặc gửi tỉ lệ 0..1:
+# -d '{"ratio": 0.5}'
+```
+
+API sẽ kéo slider thật trên server, chờ captcha verify + claim trial, rồi trả kết quả claim cuối cùng (giống claim thường).
+
+**3. Huỷ (nếu cần)**
+
+```bash
+curl -X DELETE http://localhost:3001/captcha/<id>
+```
+
+`GET /captcha` để xem các phiên đang chờ; `GET /captcha/<id>` để lấy lại ảnh.
+
 ## Retry & hàng đợi
 
 - Mỗi account được thử tối đa **3 lần** khi lỗi (`CLAIM_MAX_ATTEMPTS`).

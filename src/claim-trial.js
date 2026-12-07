@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { createServer } from 'node:net';
 import fs from 'node:fs';
 import puppeteer from 'puppeteer-core';
-import { solveAliyunPuzzle } from './aliyun-captcha.js';
+import { solveAliyunPuzzle, dragToPieceTarget, suggestOffset } from './aliyun-captcha.js';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -625,14 +625,39 @@ export async function claimTrialForAccount(accountInput, config = {}, log = cons
         // Captcha chặn claim -> giải rồi thử lại
         if (imageBuffers.back && imageBuffers.shadow && solvedClaim < 3) {
           solvedClaim++;
-          log(`🧩 Captcha chặn claim (lần ${solvedClaim}/3), giải...`);
-          const solved = await solveAliyunPuzzle(page, imageBuffers, log, { maxAttempts: 3, powDelay: 6000 });
+          let solved;
+          if (typeof config.requestCaptchaOffset === 'function') {
+            log(`🧩 Captcha chặn claim (lần ${solvedClaim}/3), chờ user giải qua API...`);
+            const geom = await page.evaluate(() => {
+              const img = document.querySelector('#aliyunCaptcha-img');
+              const body = document.querySelector('#aliyunCaptcha-sliding-body');
+              const slider = document.querySelector('#aliyunCaptcha-sliding-slider');
+              const puzzle = document.querySelector('#aliyunCaptcha-puzzle');
+              return {
+                imgWidth: img ? img.getBoundingClientRect().width : null,
+                trackWidth: body && slider ? body.getBoundingClientRect().width - slider.getBoundingClientRect().width : null,
+                puzzleWidth: puzzle ? puzzle.getBoundingClientRect().width : null,
+              };
+            }).catch(() => ({}));
+            const suggestedOffset = await suggestOffset(imageBuffers.back, imageBuffers.shadow, geom, log).catch(() => null);
+            const pieceTarget = await config.requestCaptchaOffset({
+              back: imageBuffers.back,
+              shadow: imageBuffers.shadow,
+              attempt: solvedClaim,
+              suggestedOffset,
+              ...geom,
+            });
+            solved = await dragToPieceTarget(page, pieceTarget, log);
+          } else {
+            log(`🧩 Captcha chặn claim (lần ${solvedClaim}/3), giải...`);
+            solved = await solveAliyunPuzzle(page, imageBuffers, log, { maxAttempts: 3, powDelay: 6000 });
+          }
           initCaptcha = null;
           imageBuffers.back = null;
           imageBuffers.shadow = null;
           imageBuffers.backUrl = null;
           imageBuffers.shadowUrl = null;
-          if (!solved?.success) throw new Error('Giải captcha claim thất bại: ' + (solved?.reason || 'unknown'));
+          if (!solved?.success) throw new Error('Giải captcha claim thất bại: ' + (solved?.reason || 'user chưa giải đúng'));
           log('✅ Captcha claim OK');
           await sleep(2500);
           if (!reclicked) {

@@ -453,3 +453,38 @@ export async function solveAliyunPuzzle(page, buffers, log, options = {}) {
 
     return { success: false, reason: 'max attempts' };
 }
+
+/**
+ * Kéo slider tới vị trí piece mong muốn (px trong hệ ảnh hiển thị).
+ * Dùng cho flow user tự giải captcha qua API.
+ */
+export async function dragToPieceTarget(page, pieceTarget, log = () => {}) {
+    const slider = await findSlider(page, log);
+    const maxD = Number.isFinite(slider.trackWidth) ? slider.trackWidth : 260;
+    const k = maxD / 12;
+    const pt = Math.max(0, Math.min(Number(pieceTarget) || 0, maxD));
+    const distance = Math.round((-k + Math.sqrt(k * k + 4 * pt * (maxD + k))) / 2);
+    const predicted = distance * (distance + k) / (maxD + k);
+    log(`  🧮 User piece=${pt.toFixed(1)}px -> slider=${distance}px (predicted=${predicted.toFixed(1)}px)`);
+    const track = generateTrajectory(distance);
+    await replay(page, slider.sliderX, slider.sliderY, track, log);
+    log('  ⏳ Chờ verify...');
+    await sleep(3000);
+    const result = await checkResult(page);
+    const success = !!(result.verified || result.popupHidden || result.otpVisible);
+    return { success, result, distance, slider };
+}
+
+/**
+ * Tính vị trí piece cần kéo (px trong hệ ảnh hiển thị) từ ảnh captcha.
+ * Dùng để gợi ý offset cho user khi giải captcha thủ công.
+ */
+export async function suggestOffset(backBuf, shadowBuf, slider = {}, log = () => {}) {
+    const piece = await analyzePiece(shadowBuf, log);
+    const gap = await detectGap(backBuf, piece, log);
+    const backScale = slider.imgWidth ? slider.imgWidth / gap.backWidth : 1;
+    const pieceScale = slider.puzzleWidth ? slider.puzzleWidth / piece.width : 1;
+    const pieceCenter = (piece.minX + piece.maxX) / 2;
+    const gapCenter = gap.dx + pieceCenter;
+    return gapCenter * backScale - pieceCenter * pieceScale;
+}
