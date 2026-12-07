@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { createServer } from 'node:net';
 import fs from 'node:fs';
 import puppeteer from 'puppeteer-core';
@@ -161,6 +162,87 @@ async function launchObscura({ binaryPath, log = console.log } = {}) {
       try { proc.kill('SIGKILL'); } catch {}
     },
   };
+}
+
+const API_BASE = 'https://api.vmoscloud.com/vcpcloud/api';
+
+/** Login bằng API thuần HTTP (không cần browser). */
+async function apiLogin({ email, password }, log = () => {}) {
+  const md5 = createHash('md5').update(password).digest('hex');
+  const res = await fetch(`${API_BASE}/user/login`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      accept: 'application/json',
+      'user-agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+      'X-Tenant': 'vmoscloud',
+    },
+    body: JSON.stringify({ mobilePhone: email, password: md5, loginType: 1 }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (data.code !== 200 || !data.data?.token) {
+    throw new Error(`API login thất bại (code=${data.code ?? res.status}): ${data.msg || ''}`.trim());
+  }
+  log(`🔑 API login OK: userId=${data.data.userId}`);
+  return {
+    token: data.data.token,
+    userId: data.data.userId,
+    customerId: data.data.customerId,
+    mobilePhone: data.data.mobilePhone || email,
+  };
+}
+
+/** Nạp token API login vào localStorage/cookie để VMOS SPA nhận session. */
+async function applySession(page, auth, log = () => {}) {
+  await page.goto('https://cloud.vmoscloud.com/', { waitUntil: 'domcontentloaded', timeout: 60000 });
+  await page.evaluate((a) => {
+    localStorage.setItem('token', a.token);
+    localStorage.setItem('userId', String(a.userId || 0));
+    if (a.customerId) localStorage.setItem('customerId', String(a.customerId));
+    if (a.mobilePhone) localStorage.setItem('mobilePhone', a.mobilePhone);
+  }, auth);
+  await page.setCookie(
+    { name: 'token', value: auth.token, domain: '.vmoscloud.com', path: '/' },
+    { name: 'userId', value: String(auth.userId || 0), domain: '.vmoscloud.com', path: '/' },
+  ).catch(() => {});
+  log(`🔑 Đã nạp session API vào browser (userId=${auth.userId})`);
+}
+
+
+/** Mở trang New User Benefits (ưu tiên menu SPA, tránh goto bị treo) và chờ nút trial. */
+async function openBenefitsPage(page, log = () => {}) {
+  const clickMenu = () => page.evaluate(() => {
+    const el = [...document.querySelectorAll('a, div, span, li')].find((e) => {
+      if (!e.offsetParent) return false;
+      const t = (e.innerText || '').trim();
+      return /welcome benefits/i.test(t) && t.length < 40;
+    });
+    el?.click();
+    return el ? (el.innerText || '').trim() : null;
+  }).catch(() => null);
+
+  let navigated = false;
+  for (let i = 0; i < 60; i++) {
+    const st = await page.evaluate(() => ({
+      hasBtn: !!document.querySelector('.nb-benefit-trial button'),
+      hasMenu: [...document.querySelectorAll('a, div, span, li')].some((e) => {
+        if (!e.offsetParent) return false;
+        const t = (e.innerText || '').trim();
+        return /welcome benefits/i.test(t) && t.length < 40;
+      }),
+    })).catch(() => ({}));
+    if (st.hasBtn) return true;
+    if (st.hasMenu && i % 4 === 0) {
+      const clicked = await clickMenu();
+      if (clicked) log(`🖱️ Click "${clicked.split('\n')[0]}"...`);
+    } else if (!st.hasMenu && !navigated) {
+      navigated = true;
+      await page.goto('https://cloud.vmoscloud.com/new-user-benefits', { waitUntil: 'domcontentloaded', timeout: 15000 })
+        .catch((e) => log(`⚠️ goto benefits: ${e.message.split('\n')[0]}`));
+    }
+    await sleep(500);
+  }
+  return false;
 }
 
 function parseAccount(input) {
@@ -559,28 +641,54 @@ export async function claimTrialForAccount(accountInput, config = {}, log = cons
       } catch {}
     });
 
-    await doPasswordLogin(page, account, {
-      log,
-      light,
-      getCaptcha: async () => { await hydrateCaptchaBuffers(imageBuffers, log); return { initCaptcha, imageBuffers }; },
-      resetCaptcha: () => { initCaptcha = null; imageBuffers.back = null; imageBuffers.shadow = null; imageBuffers.backUrl = null; imageBuffers.shadowUrl = null; },
-    });
+    // ============================================================
+    // HYBRID: login bằng API trước, browser chỉ dùng cho captcha/claim
+    // ============================================================
+    const doBrowserLogin = async () => {
+      await doPasswordLogin(page, account, {
+        log,
+        light,
+        getCaptcha: async () => { await hydrateCaptchaBuffers(imageBuffers, log); return { initCaptcha, imageBuffers }; },
+        resetCaptcha: () => { initCaptcha = null; imageBuffers.back = null; imageBuffers.shadow = null; imageBuffers.backUrl = null; imageBuffers.shadowUrl = null; },
+      });
+      if (!sessionAuth?.token) {
+        const local = await page.evaluate(() => ({
+          token: localStorage.getItem('token'),
+          userId: localStorage.getItem('userId'),
+          customerId: localStorage.getItem('customerId'),
+          mobilePhone: localStorage.getItem('mobilePhone') || localStorage.getItem('account'),
+        })).catch(() => null);
+        if (local?.token) sessionAuth = local;
+      }
+    };
 
-    // capture localStorage token as fallback
-    if (!sessionAuth?.token) {
-      const local = await page.evaluate(() => ({
-        token: localStorage.getItem('token'),
-        userId: localStorage.getItem('userId'),
-        customerId: localStorage.getItem('customerId'),
-        mobilePhone: localStorage.getItem('mobilePhone') || localStorage.getItem('account'),
-      })).catch(() => null);
-      if (local?.token) sessionAuth = local;
+    const hybrid = config.hybrid !== false && process.env.CLAIM_HYBRID !== '0';
+    if (hybrid) {
+      try {
+        sessionAuth = await apiLogin(account, log);
+        await applySession(page, sessionAuth, log);
+      } catch (err) {
+        log(`⚠️ ${err.message} → chuyển sang login bằng browser`);
+        sessionAuth = null;
+      }
     }
+    if (!sessionAuth?.token) await doBrowserLogin();
 
     // Claim trial
     log('🎁 Mở trang New User Benefits...');
-    await page.goto('https://cloud.vmoscloud.com/new-user-benefits', { waitUntil: 'domcontentloaded', timeout: 60000 });
-    await sleep(5000);
+    await openBenefitsPage(page, log);
+
+    // Token API có thể bị từ chối -> fallback login browser
+    const needLogin = await page.evaluate(() => {
+      const d = document.querySelector('#login-dialog');
+      return !!(d && d.offsetParent !== null);
+    }).catch(() => false);
+    if (needLogin) {
+      log('🔐 Session API không được chấp nhận → login bằng browser');
+      sessionAuth = null;
+      await doBrowserLogin();
+      await openBenefitsPage(page, log);
+    }
 
     try {
       await page.waitForFunction(() => {

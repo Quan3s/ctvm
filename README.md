@@ -97,6 +97,21 @@ curl -X DELETE http://localhost:3001/captcha/<id>
 
 `GET /captcha` để xem các phiên đang chờ; `GET /captcha/<id>` để lấy lại ảnh.
 
+## Luồng claim (hybrid)
+
+Mặc định: **login bằng API** (`POST /vcpcloud/api/user/login`, password md5) → nạp token vào browser → browser chỉ làm captcha + claim. Nếu API login lỗi/token bị từ chối thì tự fallback sang login bằng browser.
+
+Tốc độ đo trên máy test (account đã claim, nên bỏ qua captcha):
+
+| Luồng | Thời gian |
+|---|---|
+| Spawn Chrome | ~0.3–2.3s |
+| API login | ~0.5s |
+| Hybrid login + vào trang benefits | **~7s** |
+| Full browser login + benefits | ~12s |
+
+Claim đầy đủ (có captcha) cộng thêm ~15–25s cho captcha/verify/claim.
+
 ## Retry & hàng đợi
 
 - Mỗi account được thử tối đa **3 lần** khi lỗi (`CLAIM_MAX_ATTEMPTS`).
@@ -130,6 +145,7 @@ npm start
 | `CLAIM_RAM_RESERVE_MB` | `512` | RAM dự trữ |
 | `CLAIM_MAX_CONCURRENCY` | `8` | Trần song song |
 | `VMOS_BROWSER` | `chrome` | `chrome`, `obscura`, `lightpanda` |
+| `CLAIM_HYBRID` | bật | `0` để tắt hybrid (login bằng browser thay vì API) |
 | `BROWSER_PATH` | | Đường dẫn Chrome/Chromium |
 | `OBSCURA_PATH` | `/opt/obscura/obscura` | Binary Obscura |
 | `LIGHTPANDA_PATH` | `/opt/lightpanda/lightpanda` | Binary Lightpanda |

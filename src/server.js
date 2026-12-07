@@ -125,6 +125,7 @@ function buildConfig(req) {
     lightpandaPath: b.lightpandaPath || process.env.LIGHTPANDA_PATH || '',
     obscuraPath: b.obscuraPath || process.env.OBSCURA_PATH || '',
     useWarp: b.useWarp ?? (process.env.WARP_ENABLED === 'true'),
+    hybrid: b.hybrid ?? (process.env.CLAIM_HYBRID !== '0'),
     manual: !!b.manual,
   };
 }
