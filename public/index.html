@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>CTVM - Claim Trial VMOS</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 16px; font: 14px/1.45 system-ui, sans-serif; background: #0f1115; color: #e8e8ea; }
+  .wrap { max-width: 520px; margin: 0 auto; }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  .sub { color: #9aa0a6; margin: 0 0 16px; font-size: 13px; }
+  .card { background: #171a21; border: 1px solid #262b36; border-radius: 12px; padding: 14px; margin-bottom: 12px; }
+  label { display: block; font-size: 12px; color: #9aa0a6; margin: 0 0 6px; }
+  input[type=text], input[type=password], textarea {
+    width: 100%; padding: 10px 12px; border-radius: 8px; border: 1px solid #2c3240;
+    background: #0f1115; color: #e8e8ea; font: inherit; outline: none;
+  }
+  input:focus, textarea:focus { border-color: #f80; }
+  textarea { min-height: 64px; resize: vertical; }
+  .row { display: flex; gap: 8px; }
+  .row > * { flex: 1; }
+  button {
+    border: 0; border-radius: 8px; padding: 10px 14px; font-weight: 600; font: inherit;
+    background: #f80; color: #fff; cursor: pointer; width: 100%;
+  }
+  button.secondary { background: #2c3240; color: #e8e8ea; }
+  button:disabled { opacity: .5; cursor: default; }
+  #status { margin-top: 10px; color: #9aa0a6; font-size: 13px; white-space: pre-wrap; }
+  #result { margin-top: 10px; font-size: 12px; white-space: pre-wrap; word-break: break-all; color: #b9f6ca; }
+  #result.err { color: #ff8a80; }
+  #captchaCard { display: none; }
+  .cap-stack { position: relative; width: 100%; max-width: 300px; margin: 0 auto 10px; }
+  .cap-stack img.back { width: 100%; display: block; border-radius: 6px; }
+  .cap-stack img.piece { position: absolute; left: 0; top: 32%; width: 16%; opacity: .95; }
+  input[type=range] { width: 100%; accent-color: #f80; }
+  .val { font-variant-numeric: tabular-nums; color: #f80; font-weight: 700; }
+  .hint { font-size: 12px; color: #9aa0a6; margin-top: 6px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>CTVM · Claim Trial VMOS</h1>
+  <p class="sub">Nhập account VMOS (email|password), server sẽ login và claim. Nếu captcha hiện, kéo slider để giải.</p>
+
+  <div class="card">
+    <label for="apikey">API key</label>
+    <input id="apikey" type="text" value="asynctas" autocomplete="off" />
+    <div style="height:10px"></div>
+    <label for="account">Account (email|password)</label>
+    <textarea id="account" placeholder="email@example.com|password123"></textarea>
+    <div style="height:10px"></div>
+    <button id="claimBtn">Claim trial</button>
+    <div id="status"></div>
+    <div id="result"></div>
+  </div>
+
+  <div class="card" id="captchaCard">
+    <label>Giải captcha: kéo slider cho khớp</label>
+    <div class="cap-stack">
+      <img class="back" id="capBack" alt="captcha" />
+      <img class="piece" id="capPiece" alt="piece" />
+    </div>
+    <input type="range" id="capRange" min="0" max="300" step="0.5" value="0" />
+    <div class="hint">Vị trí: <span class="val" id="capVal">0</span> px
+      <span id="capSuggest"></span></div>
+    <div style="height:10px"></div>
+    <button id="capSubmit">Xác nhận</button>
+    <button id="capCancel" class="secondary" style="margin-top:8px">Huỷ</button>
+  </div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let captcha = null;
+
+function setStatus(t) { $('status').textContent = t || ''; }
+function setResult(data, isErr) {
+  const el = $('result');
+  el.className = isErr ? 'err' : '';
+  el.textContent = typeof data === 'string' ? data : JSON.stringify(data, null, 2);
+}
+
+async function post(path, body, key) {
+  const headers = { 'content-type': 'application/json' };
+  if (key) headers['x-api-key'] = key;
+  const res = await fetch(path, { method: 'POST', headers, body: JSON.stringify(body) });
+  const text = await res.text();
+  let data;
+  try { data = JSON.parse(text); } catch { data = { raw: text }; }
+  if (!res.ok && !data.error && !data.status) data.error = `HTTP ${res.status}`;
+  return data;
+}
+
+$('claimBtn').onclick = async () => {
+  const account = $('account').value.trim();
+  const key = $('apikey').value.trim();
+  if (!account) return setStatus('Nhập account trước.');
+  $('claimBtn').disabled = true;
+  $('captchaCard').style.display = 'none';
+  setResult('');
+  setStatus('Đang login + mở benefits...');
+  try {
+    const data = await post('/claim-trial', { account, manual: true }, key);
+    if (data.status === 'captcha_required') return showCaptcha(data);
+    setStatus(data.ok ? 'Xong.' : 'Lỗi.');
+    setResult(data, !data.ok);
+  } catch (e) {
+    setStatus('Lỗi mạng.'); setResult(e.message, true);
+  } finally {
+    $('claimBtn').disabled = false;
+  }
+};
+
+function showCaptcha(data) {
+  captcha = data;
+  setStatus('Captcha hiện ra - kéo slider rồi bấm Xác nhận.');
+  $('capBack').src = 'data:image/png;base64,' + data.back;
+  $('capPiece').src = 'data:image/png;base64,' + data.shadow;
+  const range = $('capRange');
+  range.max = Math.round(data.imageWidth || 300);
+  const suggested = data.suggestedOffset != null ? Math.round(data.suggestedOffset * 2) / 2 : 0;
+  range.value = suggested;
+  $('capVal').textContent = range.value;
+  $('capSuggest').textContent = data.suggestedOffset != null ? `(gợi ý: ${Math.round(data.suggestedOffset)}px)` : '';
+  $('captchaCard').style.display = 'block';
+  $('captchaCard').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
+$('capRange').oninput = () => { $('capVal').textContent = $('capRange').value; };
+
+$('capSubmit').onclick = async () => {
+  if (!captcha) return;
+  $('capSubmit').disabled = true;
+  setStatus('Đang kéo slider + chờ claim...');
+  try {
+    const data = await post('/captcha/' + captcha.id, { offset: Number($('capRange').value) }, $('apikey').value.trim());
+    setStatus(data.ok ? 'Xong.' : 'Lỗi.');
+    setResult(data, !data.ok);
+    $('captchaCard').style.display = 'none';
+    captcha = null;
+  } catch (e) {
+    setStatus('Lỗi mạng.'); setResult(e.message, true);
+  } finally {
+    $('capSubmit').disabled = false;
+  }
+};
+
+$('capCancel').onclick = async () => {
+  if (captcha) await fetch('/captcha/' + captcha.id, { method: 'DELETE' }).catch(() => {});
+  captcha = null;
+  $('captchaCard').style.display = 'none';
+  setStatus('Đã huỷ captcha.');
+};
+</script>
+</body>
+</html>

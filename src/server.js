@@ -10,6 +10,8 @@ import { claimTrialForAccount, parseAccount } from './claim-trial.js';
 const app = express();
 app.disable('x-powered-by');
 app.use(express.json({ limit: '256kb' }));
+const PUBLIC_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
+app.use(express.static(PUBLIC_DIR));
 
 const port = Number(process.env.PORT || process.env.CLAIM_PORT || 3001);
 const DEFAULT_API_KEY = 'asynctas';
@@ -130,7 +132,7 @@ function buildConfig(req) {
   };
 }
 
-app.get('/', (_req, res) => {
+app.get('/api', (_req, res) => {
   res.json({
     ok: true,
     service: 'vmos-claim-api',

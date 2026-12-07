@@ -12,6 +12,17 @@ npm start
 
 Cần Chromium/Chrome (`BROWSER_PATH`) hoặc để mặc định tìm trong hệ thống.
 
+## Web UI (dùng trên Android không cần cài gì)
+
+Mở thẳng URL của service (ví dụ `https://ctvm-production.up.railway.app`) trên Chrome/Android:
+
+1. Nhập API key (mặc định `asynctas`)
+2. Nhập account `email|password`
+3. Bấm **Claim trial**
+4. Nếu captcha hiện, kéo slider cho khớp rồi **Xác nhận**
+
+Không cần cài APK/extension. File: `public/index.html`, serve bởi chính API server.
+
 ## API
 
 Mặc định API key là `asynctas` nếu không set `API_KEY`/`API_KEYS`.
