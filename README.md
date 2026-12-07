@@ -188,6 +188,24 @@ Cách hoạt động: content script chạy trên trang VMOS, mở trang benefit
 
 > Một trang HTML/JS thường (không phải extension) không thể claim: captcha param chỉ hợp lệ trong context captcha của chính trang VMOS, và same-origin policy chặn truy cập session.
 
+## Android APK (HTML/JS trong WebView, không cần server)
+
+`android/` là app WebView tối giản (không Gradle, build bằng SDK tools):
+
+- APK có sẵn: `android/ctvm.apk` (signed debug key)
+- Cài trực tiếp lên Android (cho phép "Install unknown apps")
+- App mở `cloud.vmoscloud.com`, tự inject panel **CTVM Claim Trial** vào trang
+- User login VMOS, bấm Claim, giải captcha; script auto-retry `3316`
+
+Build lại:
+
+```bash
+cd android
+./build.sh     # cần Android SDK (ANDROID_SDK_ROOT) + JDK
+```
+
+Toàn bộ chạy trên máy user, không VPS.
+
 ## Ghi chú
 
 - Tool không bypass captcha/risk gate; captcha Aliyun được giải tự động bằng solver.
