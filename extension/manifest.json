@@ -1,0 +1,16 @@
+{
+  "manifest_version": 3,
+  "name": "CTVM - VMOS Claim Trial",
+  "version": "1.0.0",
+  "description": "Claim trial VMOS tren browser cua ban, khong can server.",
+  "permissions": ["activeTab", "scripting"],
+  "host_permissions": ["https://cloud.vmoscloud.com/*"],
+  "action": { "default_popup": "popup.html", "default_title": "CTVM Claim Trial" },
+  "content_scripts": [
+    {
+      "matches": ["https://cloud.vmoscloud.com/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

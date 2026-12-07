@@ -176,6 +176,18 @@ Toàn bộ chạy trong browser của user, dùng chính IP/session của user �
 
 Lưu ý: không thể tự động hoá captcha nếu không có solver chạy trong browser; userscript để user giải tay.
 
+## Chrome extension (HTML/JS, không cần server)
+
+`extension/` là Chrome MV3 extension – toàn bộ logic chạy trong browser của user:
+
+1. Chrome → `chrome://extensions` → bật Developer mode → **Load unpacked** → chọn thư mục `extension/`.
+2. Mở `cloud.vmoscloud.com` (đã login).
+3. Bấm icon extension → **Claim trial**.
+
+Cách hoạt động: content script chạy trên trang VMOS, mở trang benefits, bấm Claim, user giải captcha, script bắt response `claimTrial` và auto-retry `3316` tối đa 3 lần.
+
+> Một trang HTML/JS thường (không phải extension) không thể claim: captcha param chỉ hợp lệ trong context captcha của chính trang VMOS, và same-origin policy chặn truy cập session.
+
 ## Ghi chú
 
 - Tool không bypass captcha/risk gate; captcha Aliyun được giải tự động bằng solver.
