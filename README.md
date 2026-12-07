@@ -162,6 +162,20 @@ docker run -p 3001:3001 -e API_KEY=asynctas ctvm
 
 `railway.toml` đã cấu hình healthcheck `/health`.
 
+## Userscript (không cần server/VPS)
+
+`userscript/ctvm.user.js` chạy trực tiếp trên `cloud.vmoscloud.com` của user:
+
+1. Cài Tampermonkey/Violentmonkey → thêm file `userscript/ctvm.user.js`.
+2. Mở VMOS Cloud (đã login), panel **CTVM Claim Trial** hiện góc phải dưới.
+3. Bấm **Claim trial**: script tự mở trang benefits, bấm Claim.
+4. Captcha hiện ra → **user tự kéo giải**.
+5. Script bắt response `claimTrial`, báo kết quả, tự retry tối đa 3 lần nếu VMOS trả `3316`.
+
+Toàn bộ chạy trong browser của user, dùng chính IP/session của user – không cần VPS, không cần database.
+
+Lưu ý: không thể tự động hoá captcha nếu không có solver chạy trong browser; userscript để user giải tay.
+
 ## Ghi chú
 
 - Tool không bypass captcha/risk gate; captcha Aliyun được giải tự động bằng solver.

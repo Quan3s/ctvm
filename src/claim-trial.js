@@ -615,7 +615,9 @@ export async function claimTrialForAccount(accountInput, config = {}, log = cons
           if (h[k] !== undefined) pick[k] = h[k];
         }
         log('🧪 claimTrial request headers: ' + JSON.stringify(pick));
-        log('🧪 claimTrial request body: ' + String(req.postData() || '').slice(0, 600));
+        const body = String(req.postData() || '');
+        log('🧪 claimTrial request body: ' + body.slice(0, 600));
+        try { fs.writeFileSync('/tmp/claim_real_req.json', JSON.stringify({ url: req.url(), headers: h, body })); } catch {}
       }
     });
     page.on('response', async (res) => {
