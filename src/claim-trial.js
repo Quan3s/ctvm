@@ -245,6 +245,25 @@ async function openBenefitsPage(page, log = () => {}) {
   return false;
 }
 
+/** Lấy trạng thái trial bằng API (không cần browser). */
+async function apiTrialInfo(auth, log = () => {}) {
+  const res = await fetch(`${API_BASE}/newUserBenefits/info`, {
+    headers: {
+      Token: auth.token,
+      userId: String(auth.userId || 0),
+      clientType: 'web',
+      'X-Tenant': 'vmoscloud',
+      'Accept-Language': 'en',
+    },
+  });
+  const data = await res.json().catch(() => ({}));
+  if (data.code !== 200) {
+    log(`⚠️ Không đọc được trial info (code=${data.code}): ${data.msg || ''}`);
+    return null;
+  }
+  return data.data || null;
+}
+
 function parseAccount(input) {
   if (!input) return null;
   if (typeof input === 'object') {
@@ -548,6 +567,32 @@ export async function claimTrialForAccount(accountInput, config = {}, log = cons
   const account = parseAccount(accountInput);
   if (!account) throw new Error('Account không hợp lệ. Cần "email|password" hoặc {email,password}');
 
+  const hybrid = config.hybrid !== false && process.env.CLAIM_HYBRID !== '0';
+  let sessionAuth = null;
+  if (hybrid) {
+    try {
+      sessionAuth = await apiLogin(account, log);
+    } catch (err) {
+      log(`⚠️ ${err.message} → sẽ login bằng browser`);
+    }
+  }
+  // Pre-check bằng API: account đã claim thì trả luôn, không cần mở browser.
+  if (sessionAuth) {
+    const info = await apiTrialInfo(sessionAuth, log).catch(() => null);
+    if (info && (info.trialClaimed === true || info.trialAvailable === false)) {
+      log('✓ Trial đã claim trước đó (API) - bỏ qua browser');
+      return {
+        ok: true,
+        email: account.email,
+        claimed: false,
+        alreadyClaimed: true,
+        claimResult: null,
+        after: null,
+        auth: { userId: sessionAuth.userId || null, mobilePhone: sessionAuth.mobilePhone || null },
+      };
+    }
+  }
+
   // Mặc định Chrome: các browser siêu nhẹ chưa ổn định ở bước captcha/claim.
   const browserMode = String(config.browser || process.env.VMOS_BROWSER || 'chrome').toLowerCase();
   const browser = browserMode === 'lightpanda'
@@ -563,7 +608,6 @@ export async function claimTrialForAccount(accountInput, config = {}, log = cons
   const imageBuffers = {};
   let initCaptcha = null;
   let claimTrialResult = null;
-  let sessionAuth = null;
 
   try {
     let page;
@@ -675,17 +719,11 @@ export async function claimTrialForAccount(accountInput, config = {}, log = cons
       }
     };
 
-    const hybrid = config.hybrid !== false && process.env.CLAIM_HYBRID !== '0';
-    if (hybrid) {
-      try {
-        sessionAuth = await apiLogin(account, log);
-        await applySession(page, sessionAuth, log);
-      } catch (err) {
-        log(`⚠️ ${err.message} → chuyển sang login bằng browser`);
-        sessionAuth = null;
-      }
+    if (sessionAuth?.token) {
+      await applySession(page, sessionAuth, log);
+    } else {
+      await doBrowserLogin();
     }
-    if (!sessionAuth?.token) await doBrowserLogin();
 
     // Claim trial
     log('🎁 Mở trang New User Benefits...');
