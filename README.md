@@ -52,6 +52,19 @@ Kết quả thành công:
   - `CLAIM_MAX_CONCURRENCY` (mặc định `8`)
   - `CLAIM_CONCURRENCY` (giới hạn cứng thêm, tuỳ chọn)
 
+## Proxy / VPN (WARP)
+
+- Hỗ trợ proxy qua `PROXY_URL` (hoặc `HTTPS_PROXY`/`HTTP_PROXY`), áp dụng cho Chrome (`--proxy-server`) và Obscura (`--proxy`).
+- Trên VPS/máy tự mua, có thể chạy script cài Cloudflare WARP + DNS 1.1.1.1 + proxy SOCKS5:
+
+```bash
+sudo bash scripts/setup-warp.sh
+export PROXY_URL=socks5://127.0.0.1:40000
+npm start
+```
+
+- Trên Railway không chạy được WARP (cần quyền mạng đặc biệt); dùng `PROXY_URL` trỏ tới proxy bên ngoài nếu cần.
+
 ## Env
 
 | Biến | Mặc định | Ý nghĩa |
@@ -68,6 +81,7 @@ Kết quả thành công:
 | `LIGHTPANDA_PATH` | `/opt/lightpanda/lightpanda` | Binary Lightpanda |
 | `HEADLESS` | headless | `HEADLESS=0` để chạy headed |
 | `VMOS_CHROME_ARGS` | | Extra flags cho Chrome |
+| `PROXY_URL` / `HTTPS_PROXY` | | Proxy cho browser (http/socks5) |
 
 ## Docker / Railway
 

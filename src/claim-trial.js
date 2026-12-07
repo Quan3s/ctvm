@@ -56,6 +56,11 @@ async function launchChrome({ headless = true, browserPath = '' } = {}, log = co
     '--disable-backgrounding-occluded-windows',
     '--disable-renderer-backgrounding',
   ];
+  const proxy = proxyUrl();
+  if (proxy) {
+    args.push(`--proxy-server=${proxy}`);
+    log(`🌐 Proxy: ${proxy}`);
+  }
   const extraArgs = String(process.env.VMOS_CHROME_ARGS || '').split(/\s+/).filter(Boolean);
   args.push(...extraArgs);
   if (extraArgs.length) log(`⚙️ Chrome extra args: ${extraArgs.join(' ')}`);
@@ -69,6 +74,10 @@ async function launchChrome({ headless = true, browserPath = '' } = {}, log = co
   });
   log('✓ Chromium đã mở');
   return browser;
+}
+
+function proxyUrl() {
+  return String(process.env.PROXY_URL || process.env.HTTPS_PROXY || process.env.HTTP_PROXY || '').trim();
 }
 
 function freePort() {
@@ -125,7 +134,10 @@ async function launchObscura({ binaryPath, log = console.log } = {}) {
   const bin = binaryPath || process.env.OBSCURA_PATH || '/opt/obscura/obscura';
   if (!fs.existsSync(bin)) throw new Error(`Không tìm thấy Obscura: ${bin} (đặt OBSCURA_PATH)`);
   const port = await freePort();
-  const proc = spawn(bin, ['--stealth', 'serve', '--port', String(port)], { stdio: 'ignore' });
+  const proxy = proxyUrl();
+  const obArgs = ['--stealth', 'serve', '--port', String(port)];
+  if (proxy) obArgs.push('--proxy', proxy);
+  const proc = spawn(bin, obArgs, { stdio: 'ignore' });
   const deadline = Date.now() + 15000;
   let browser = null;
   while (Date.now() < deadline && !browser) {

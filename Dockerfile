@@ -31,7 +31,8 @@ RUN mkdir -p /opt/obscura \
     && rm -f /tmp/obscura.tgz
 
 ENV BROWSER_PATH=/usr/local/bin/chrome-headless-shell \
-    OBSCURA_PATH=/opt/obscura/obscura
+    OBSCURA_PATH=/opt/obscura/obscura \
+    VMOS_CHROME_ARGS="--single-process --no-zygote --disable-gpu --renderer-process-limit=1 --disable-background-networking --disable-sync --mute-audio --hide-scrollbars --js-flags=--max-old-space-size=64" 
 
 COPY . .
 
