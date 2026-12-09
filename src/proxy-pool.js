@@ -72,14 +72,100 @@ function parseProxyScrape(text, proto) {
   }
 }
 
-function testProxy(proxy, testUrl, timeoutSec = 6) {
-  return new Promise((resolve) => {
-    const child = spawn('curl', ['-sS', '-m', String(timeoutSec), '-x', proxy, '-o', '/dev/null', '-w', '%{http_code}', testUrl], { stdio: ['ignore', 'pipe', 'ignore'] });
-    let code = '';
-    child.stdout.on('data', (d) => { code += d; });
-    child.on('error', () => resolve(false));
-    child.on('close', () => resolve(code.trim() && code.trim() !== '000'));
+import net from 'node:net';
+import tls from 'node:tls';
+import dns from 'node:dns/promises';
+
+/** Nối tới host:port xuyên qua proxy (http CONNECT / socks4 / socks5). */
+function proxyTunnel(proxy, host, port, timeoutMs = 6000) {
+  return new Promise((resolve, reject) => {
+    const m = String(proxy).match(/^(https?|socks4|socks5):\/\/([^:]+):(\d+)$/i);
+    if (!m) return reject(new Error('proxy không hợp lệ'));
+    const [, scheme, phost, pport] = m;
+    const sock = net.connect({ host: phost, port: Number(pport) });
+    const timer = setTimeout(() => { sock.destroy(); reject(new Error('timeout')); }, timeoutMs);
+    const done = (err) => {
+      clearTimeout(timer);
+      sock.removeAllListeners('data');
+      sock.removeAllListeners('error');
+      if (err) { sock.destroy(); reject(err); } else { resolve(sock); }
+    };
+    sock.once('error', (e) => done(e));
+    sock.once('connect', async () => {
+      try {
+        if (/^socks5$/i.test(scheme)) {
+          sock.write(Buffer.from([5, 1, 0]));
+          let buf = Buffer.alloc(0);
+          const onData = (d) => {
+            buf = Buffer.concat([buf, d]);
+            if (buf.length >= 2 && buf[0] === 5) {
+              sock.removeListener('data', onData);
+              if (buf[1] !== 0) return done(new Error('socks5 auth fail'));
+              const h = Buffer.from(host);
+              sock.write(Buffer.concat([Buffer.from([5, 1, 0, 3, h.length]), h, Buffer.from([port >> 8, port & 255])]));
+            }
+          };
+          sock.on('data', onData);
+          const onReply = (d) => {
+            if (d.length >= 10 || (d.length >= 5 && d[3] === 3)) {
+              sock.removeListener('data', onReply);
+              if (d[1] === 0) done(); else done(new Error('socks5 connect fail ' + d[1]));
+            }
+          };
+          sock.on('data', onReply);
+        } else if (/^socks4$/i.test(scheme)) {
+          const { address } = await dns.lookup(host, { family: 4 });
+          const ip = address.split('.').map(Number);
+          sock.write(Buffer.from([4, 1, port >> 8, port & 255, ...ip, 0]));
+          sock.once('data', (d) => {
+            if (d.length >= 2 && d[1] === 90) done(); else done(new Error('socks4 connect fail ' + (d[1] ?? '?')));
+          });
+        } else {
+          sock.write(`CONNECT ${host}:${port} HTTP/1.1\r\nHost: ${host}:${port}\r\n\r\n`);
+          let buf = '';
+          const onData = (d) => {
+            buf += d.toString();
+            if (buf.includes('\r\n\r\n')) {
+              sock.removeListener('data', onData);
+              if (/^HTTP\/1\.[01] 200/.test(buf)) done(); else done(new Error('http proxy fail: ' + buf.split('\r\n')[0]));
+            }
+          };
+          sock.on('data', onData);
+        }
+      } catch (e) { done(e); }
+    });
   });
+}
+
+/** Test proxy bằng 1 request HTTPS in-process (không spawn process). */
+async function testProxy(proxy, testUrl, timeoutSec = 6) {
+  const url = new URL(testUrl);
+  const host = url.hostname;
+  const port = Number(url.port || 443);
+  const timeoutMs = timeoutSec * 1000;
+  try {
+    const sock = await proxyTunnel(proxy, host, port, timeoutMs);
+    return await new Promise((resolve) => {
+      const timer = setTimeout(() => { sock.destroy(); resolve(false); }, timeoutMs);
+      const t = tls.connect({ socket: sock, servername: host });
+      t.once('error', () => { clearTimeout(timer); resolve(false); });
+      t.once('secureConnect', () => {
+        t.write(`GET ${url.pathname}${url.search} HTTP/1.1\r\nHost: ${host}\r\nUser-Agent: ctvm\r\nConnection: close\r\n\r\n`);
+      });
+      let buf = '';
+      t.on('data', (d) => {
+        buf += d.toString();
+        if (buf.includes('\r\n')) {
+          clearTimeout(timer);
+          const code = Number((buf.match(/^HTTP\/1\.[01] (\d+)/) || [])[1]);
+          t.destroy();
+          resolve(code >= 200 && code < 500);
+        }
+      });
+    });
+  } catch {
+    return false;
+  }
 }
 
 export class ProxyPool {
