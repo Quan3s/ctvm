@@ -198,6 +198,27 @@ npm start
 | `PROXY_URL` / `HTTPS_PROXY` | | Proxy cho browser (http/socks5) |
 | `CLAIM_PROXY` | | Proxy riêng cho request `claimTrial` (nên dùng IP sạch) |
 
+## Proxy filter native (Go)
+
+`proxyfilter/` là binary Go gom proxy đa nguồn + test song song, rất nhẹ:
+
+```bash
+cd proxyfilter && go build -o proxyfilter .
+./proxyfilter --country VN --concurrency 128 --limit 600 --residential --out proxies.txt
+```
+
+Đo thực tế trên máy 2 CPU: **~38 MB RAM**, 128 luồng, 600 proxy trong ~25s (Node in-process ~119 MB, curl ~1.6 GB).
+
+Dockerfile tải binary từ GitHub release `proxyfilter-v1`. Trong service, đặt `PROXY_FILTER_BIN` để ProxyPool dùng binary thay vì test bằng Node:
+
+| Env | Ý nghĩa |
+|---|---|
+| `PROXY_FILTER_BIN` | Đường dẫn binary (mặc định `/usr/local/bin/proxyfilter` nếu có) |
+| `PROXY_FILTER_LIMIT` | Số proxy tối đa mỗi lần lọc (mặc định 800) |
+| `PROXY_FILTER_RESIDENTIAL=1` | Chỉ giữ ISP residential |
+
+Lưu ý: proxy chỉ dùng cho claim trial / buy cloud, **không dùng cho bước reg account**.
+
 ## Docker / Railway
 
 ```bash

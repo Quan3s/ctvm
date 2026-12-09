@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import fs from 'node:fs';
 
 const VMOS_TEST_URL = 'https://api.vmoscloud.com/vcpcloud/api/configure/getSystemConfig?configKey=app_theme';
 
@@ -178,6 +179,7 @@ export class ProxyPool {
     log = console.log,
   } = {}) {
     this.sources = sources;
+    this.country = country;
     this.testUrl = testUrl;
     this.maxPool = maxPool;
     this.concurrency = concurrency;
@@ -219,6 +221,18 @@ export class ProxyPool {
   async refresh(force = false) {
     if (this.refreshing) return this.refreshing;
     this.refreshing = (async () => {
+      // Ưu tiên binary native (proxyfilter) nếu có: nhẹ RAM hơn nhiều.
+      const bin = process.env.PROXY_FILTER_BIN || (fs.existsSync('/usr/local/bin/proxyfilter') ? '/usr/local/bin/proxyfilter' : '');
+      if (bin) {
+        const alive = await this.runBinary(bin);
+        for (const p of alive) {
+          const e = this.entries.get(p) || { proxy: p, fails: 0 };
+          e.ok = true; e.lastOk = Date.now();
+          this.entries.set(p, e);
+        }
+        this.log(`[proxy-pool] binary: ${alive.length} proxy sống (pool ${this.alive.length})`);
+        return this.stats();
+      }
       if (force) this.lastFetch.clear();
       const candidates = new Set();
       for (const src of this.sources) {
@@ -251,6 +265,23 @@ export class ProxyPool {
       return this.stats();
     })().finally(() => { this.refreshing = null; });
     return this.refreshing;
+  }
+
+  runBinary(bin) {
+    const args = [
+      '--country', this.country || '',
+      '--concurrency', String(this.concurrency),
+      '--timeout', '6s',
+      '--limit', String(Number(process.env.PROXY_FILTER_LIMIT || 800)),
+    ];
+    if (process.env.PROXY_FILTER_RESIDENTIAL === '1') args.push('--residential');
+    return new Promise((resolve) => {
+      const child = spawn(bin, args, { stdio: ['ignore', 'pipe', 'inherit'] });
+      let out = '';
+      child.stdout.on('data', (d) => { out += d; });
+      child.on('error', () => resolve([]));
+      child.on('close', () => resolve(out.split(/\r?\n/).map((x) => x.trim()).filter(Boolean)));
+    });
   }
 
   pick() {
