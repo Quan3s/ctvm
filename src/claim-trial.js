@@ -991,7 +991,7 @@ async function claimTrialCaptchaOnly(accountInput, config = {}, log = console.lo
 
   const auth = await apiLogin(account, log);
   const info = await apiTrialInfo(auth, log).catch(() => null);
-  if (info && (info.trialClaimed === true || info.trialAvailable === false)) {
+  if (info && (info.trialClaimed === true || info.trialAvailable === false) && process.env.CTVM_SKIP_PRECHECK !== '1') {
     log('✓ Trial đã claim trước đó (API)');
     return { ok: true, email: account.email, claimed: false, alreadyClaimed: true, claimResult: null, after: null, auth: { userId: auth.userId || null, mobilePhone: auth.mobilePhone || null } };
   }
