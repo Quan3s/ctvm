@@ -130,6 +130,7 @@ function buildConfig(req) {
     hybrid: b.hybrid ?? (process.env.CLAIM_HYBRID !== '0'),
     manual: !!b.manual,
     captchaOnly: !!b.captchaOnly,
+    claimProxy: b.claimProxy || process.env.CLAIM_PROXY || '',
   };
 }
 

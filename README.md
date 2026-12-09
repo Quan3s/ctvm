@@ -22,7 +22,14 @@ curl -X POST http://localhost:3001/claim-trial \
   -d '{"account":"email|password","captchaOnly":true}'
 ```
 
-Lưu ý: `3316 Too many people are claiming` là rate-limit theo IP của VMOS – cần IP khác (proxy/WARP) nếu bị liên tục.
+Lưu ý: `3316 Too many people are claiming` là giới hạn theo **IP** của VMOS. Đã test thực tế: cùng account, khi gọi `claimTrial` qua proxy Việt Nam thì claim **thành công code 200** (trial 360 phút). Đặt proxy cho riêng request claim:
+
+```bash
+export CLAIM_PROXY=socks4://118.70.131.249:1080
+# hoặc trong body API: {"account":"...","captchaOnly":true,"claimProxy":"http://user:pass@host:port"}
+```
+
+Captcha vẫn giải trực tiếp (không qua proxy) cho nhanh; chỉ request claim đi qua proxy.
 
 ## Web UI (dùng trên Android không cần cài gì)
 
@@ -175,6 +182,7 @@ npm start
 | `HEADLESS` | headless | `HEADLESS=0` để chạy headed |
 | `VMOS_CHROME_ARGS` | | Extra flags cho Chrome |
 | `PROXY_URL` / `HTTPS_PROXY` | | Proxy cho browser (http/socks5) |
+| `CLAIM_PROXY` | | Proxy riêng cho request `claimTrial` (nên dùng IP sạch) |
 
 ## Docker / Railway
 

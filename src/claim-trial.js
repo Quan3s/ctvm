@@ -7,6 +7,39 @@ import { solveAliyunPuzzle, dragToPieceTarget, suggestOffset } from './aliyun-ca
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+/** Gọi claimTrial qua curl (hỗ trợ proxy cho riêng request claim). */
+function curlClaimTrial(auth, param, proxy) {
+  return new Promise((resolve, reject) => {
+    const body = JSON.stringify({ captchaVerifyParam: param });
+    const args = [
+      '-sS', '-m', '90', '-x', proxy,
+      '-X', 'POST', `${API_BASE}/newUserBenefits/claimTrial`,
+      '-H', 'content-type: application/json',
+      '-H', `token: ${auth.token}`,
+      '-H', `userId: ${auth.userId}`,
+      '-H', 'clientType: web',
+      '-H', 'appVersion: 312070331',
+      '-H', 'requestsource: wechat-miniapp',
+      '-H', 'SupplierType: 0',
+      '-H', 'X-Tenant: vmoscloud',
+      '-H', 'Accept-Language: en',
+      '-H', 'Origin: https://cloud.vmoscloud.com',
+      '-H', 'Referer: https://cloud.vmoscloud.com/',
+      '--data-binary', body,
+    ];
+    const child = spawn('curl', args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = '';
+    let err = '';
+    child.stdout.on('data', (d) => { out += d; });
+    child.stderr.on('data', (d) => { err += d; });
+    child.on('error', reject);
+    child.on('close', (code) => {
+      if (code !== 0) return reject(new Error(`curl proxy lỗi (${code}): ${err.slice(0, 200)}`));
+      try { resolve(JSON.parse(out)); } catch { reject(new Error('curl trả về không phải JSON: ' + out.slice(0, 200))); }
+    });
+  });
+}
+
 function isVisible(el) {
   return !!(el && el.offsetParent !== null);
 }
@@ -1044,17 +1077,23 @@ async function claimTrialCaptchaOnly(accountInput, config = {}, log = console.lo
       if (!param) throw new Error('Không lấy được captchaVerifyParam sau khi giải');
       log(`✅ Có captchaVerifyParam (${param.length} ký tự) - gọi claimTrial...`);
 
-      const res = await fetch(`${API_BASE}/newUserBenefits/claimTrial`, {
-        method: 'POST',
-        headers: {
-          'content-type': 'application/json', token: auth.token, userId: String(auth.userId || 0),
-          clientType: 'web', appVersion: '312070331', requestsource: 'wechat-miniapp',
-          SupplierType: '0', 'X-Tenant': 'vmoscloud', 'Accept-Language': 'en',
-          Origin: 'https://cloud.vmoscloud.com', Referer: 'https://cloud.vmoscloud.com/',
-        },
-        body: JSON.stringify({ captchaVerifyParam: param }),
-      });
-      claimResult = await res.json().catch(() => ({ code: res.status }));
+      const claimProxy = config.claimProxy || process.env.CLAIM_PROXY || process.env.CLAIM_PROXY_URL;
+      if (claimProxy) {
+        log(`🌐 Gọi claimTrial qua proxy: ${claimProxy}`);
+        claimResult = await curlClaimTrial(auth, param, claimProxy);
+      } else {
+        const res = await fetch(`${API_BASE}/newUserBenefits/claimTrial`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json', token: auth.token, userId: String(auth.userId || 0),
+            clientType: 'web', appVersion: '312070331', requestsource: 'wechat-miniapp',
+            SupplierType: '0', 'X-Tenant': 'vmoscloud', 'Accept-Language': 'en',
+            Origin: 'https://cloud.vmoscloud.com', Referer: 'https://cloud.vmoscloud.com/',
+          },
+          body: JSON.stringify({ captchaVerifyParam: param }),
+        });
+        claimResult = await res.json().catch(() => ({ code: res.status }));
+      }
       log('🧾 claimTrial: ' + JSON.stringify(claimResult).slice(0, 300));
       if (claimResult.code === 200) break;
       if (claimResult.code !== 3316) break;
