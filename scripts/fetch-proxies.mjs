@@ -68,7 +68,7 @@ function parseList(text, proto) {
 
 function testProxy(proxy) {
   return new Promise((resolve) => {
-    const child = spawn('curl', ['-sS', '-m', '8', '-x', proxy, '-o', '/dev/null', '-w', '%{http_code}', TEST_URL], { stdio: ['ignore', 'pipe', 'ignore'] });
+    const child = spawn('curl', ['-sS', '-m', '6', '-x', proxy, '-o', '/dev/null', '-w', '%{http_code}', TEST_URL], { stdio: ['ignore', 'pipe', 'ignore'] });
     let code = '';
     child.stdout.on('data', (d) => { code += d; });
     child.on('close', () => resolve(code.trim() && code.trim() !== '000' ? proxy : null));
@@ -88,7 +88,7 @@ const candidates = [...all.keys()].sort(() => Math.random() - 0.5).slice(0, limi
 console.log(`[test] ${candidates.length} proxy...`);
 
 const working = [];
-const CONCURRENCY = 40;
+const CONCURRENCY = 150;
 let i = 0;
 async function worker() {
   while (i < candidates.length) {

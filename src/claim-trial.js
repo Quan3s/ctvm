@@ -1081,15 +1081,17 @@ async function claimTrialCaptchaOnly(accountInput, config = {}, log = console.lo
 
       const proxyList = String(config.claimProxies || process.env.CLAIM_PROXIES || '')
         .split(',').map((x) => x.trim()).filter(Boolean);
-      const claimProxy = proxyList.length
+      let claimProxy = proxyList.length
         ? proxyList[proxyCursor++ % proxyList.length]
         : (config.claimProxy || process.env.CLAIM_PROXY || process.env.CLAIM_PROXY_URL);
+      if (config.proxyPool) claimProxy = config.proxyPool.pick() || claimProxy;
       if (claimProxy) {
         log(`🌐 Gọi claimTrial qua proxy: ${claimProxy}`);
         try {
           claimResult = await curlClaimTrial(auth, param, claimProxy);
         } catch (e) {
           log(`⚠️ Proxy lỗi: ${e.message}`);
+          config.proxyPool?.markFailed(claimProxy);
           claimResult = null;
         }
       } else {
@@ -1110,8 +1112,12 @@ async function claimTrialCaptchaOnly(accountInput, config = {}, log = console.lo
         if (round < 3) { log('🔁 Thử lại với captcha/proxy khác...'); await sleep(1000); continue; }
         break;
       }
-      if (claimResult.code === 200) break;
+      if (claimResult.code === 200) {
+        config.proxyPool?.markOk(claimProxy);
+        break;
+      }
       if (claimResult.code !== 3316) break;
+      config.proxyPool?.markFailed(claimProxy);
       log('⏳ VMOS quá tải claim (3316) - thử lại sau 20s với captcha mới...');
       await sleep(20000);
     }

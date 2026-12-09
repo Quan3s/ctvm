@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { claimTrialForAccount, claimTrialCaptchaOnly, parseAccount } from './claim-trial.js';
+import { ProxyPool } from './proxy-pool.js';
 
 const app = express();
 app.disable('x-powered-by');
@@ -23,6 +24,11 @@ const apiKeys = new Set(
 );
 
 const MAX_ATTEMPTS = Math.max(1, Number(process.env.CLAIM_MAX_ATTEMPTS || 3));
+
+const proxyPool = process.env.PROXY_POOL === '1'
+  ? new ProxyPool({ country: process.env.PROXY_COUNTRY || '' })
+  : null;
+if (proxyPool) proxyPool.start();
 const RAM_PER_BROWSER_MB = Math.max(80, Number(process.env.CLAIM_RAM_PER_BROWSER_MB || 350));
 const RAM_RESERVE_MB = Math.max(0, Number(process.env.CLAIM_RAM_RESERVE_MB || 512));
 const MAX_CONCURRENCY = Math.max(1, Number(process.env.CLAIM_MAX_CONCURRENCY || 8));
@@ -132,6 +138,7 @@ function buildConfig(req) {
     captchaOnly: !!b.captchaOnly,
     claimProxy: b.claimProxy || process.env.CLAIM_PROXY || '',
     claimProxies: b.claimProxies || process.env.CLAIM_PROXIES || '',
+    ...(proxyPool ? { proxyPool } : {}),
   };
 }
 
@@ -154,6 +161,7 @@ app.get(['/health', '/ping'], (_req, res) => {
     concurrency: ramConcurrency(),
     ram: { availableMb: availableRamMb(), perBrowserMb: RAM_PER_BROWSER_MB, reserveMb: RAM_RESERVE_MB },
     maxAttempts: MAX_ATTEMPTS,
+    proxyPool: proxyPool ? proxyPool.stats() : null,
   });
 });
 
