@@ -12,7 +12,7 @@ function curlClaimTrial(auth, param, proxy) {
   return new Promise((resolve, reject) => {
     const body = JSON.stringify({ captchaVerifyParam: param });
     const args = [
-      '-sS', '-m', '90', '-x', proxy,
+      '-sS', '-m', '30', '-x', proxy,
       '-X', 'POST', `${API_BASE}/newUserBenefits/claimTrial`,
       '-H', 'content-type: application/json',
       '-H', `token: ${auth.token}`,
@@ -109,6 +109,8 @@ async function launchChrome({ headless = true, browserPath = '' } = {}, log = co
   log('✓ Chromium đã mở');
   return browser;
 }
+
+let proxyCursor = 0;
 
 function proxyUrl() {
   return String(process.env.PROXY_URL || process.env.HTTPS_PROXY || process.env.HTTP_PROXY || '').trim();
@@ -1080,11 +1082,16 @@ async function claimTrialCaptchaOnly(accountInput, config = {}, log = console.lo
       const proxyList = String(config.claimProxies || process.env.CLAIM_PROXIES || '')
         .split(',').map((x) => x.trim()).filter(Boolean);
       const claimProxy = proxyList.length
-        ? proxyList[(round - 1) % proxyList.length]
+        ? proxyList[proxyCursor++ % proxyList.length]
         : (config.claimProxy || process.env.CLAIM_PROXY || process.env.CLAIM_PROXY_URL);
       if (claimProxy) {
         log(`🌐 Gọi claimTrial qua proxy: ${claimProxy}`);
-        claimResult = await curlClaimTrial(auth, param, claimProxy);
+        try {
+          claimResult = await curlClaimTrial(auth, param, claimProxy);
+        } catch (e) {
+          log(`⚠️ Proxy lỗi: ${e.message}`);
+          claimResult = null;
+        }
       } else {
         const res = await fetch(`${API_BASE}/newUserBenefits/claimTrial`, {
           method: 'POST',
@@ -1099,6 +1106,10 @@ async function claimTrialCaptchaOnly(accountInput, config = {}, log = console.lo
         claimResult = await res.json().catch(() => ({ code: res.status }));
       }
       log('🧾 claimTrial: ' + JSON.stringify(claimResult).slice(0, 300));
+      if (!claimResult) {
+        if (round < 3) { log('🔁 Thử lại với captcha/proxy khác...'); await sleep(1000); continue; }
+        break;
+      }
       if (claimResult.code === 200) break;
       if (claimResult.code !== 3316) break;
       log('⏳ VMOS quá tải claim (3316) - thử lại sau 20s với captcha mới...');
