@@ -131,6 +131,7 @@ function buildConfig(req) {
     manual: !!b.manual,
     captchaOnly: !!b.captchaOnly,
     claimProxy: b.claimProxy || process.env.CLAIM_PROXY || '',
+    claimProxies: b.claimProxies || process.env.CLAIM_PROXIES || '',
   };
 }
 

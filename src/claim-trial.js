@@ -1077,7 +1077,11 @@ async function claimTrialCaptchaOnly(accountInput, config = {}, log = console.lo
       if (!param) throw new Error('Không lấy được captchaVerifyParam sau khi giải');
       log(`✅ Có captchaVerifyParam (${param.length} ký tự) - gọi claimTrial...`);
 
-      const claimProxy = config.claimProxy || process.env.CLAIM_PROXY || process.env.CLAIM_PROXY_URL;
+      const proxyList = String(config.claimProxies || process.env.CLAIM_PROXIES || '')
+        .split(',').map((x) => x.trim()).filter(Boolean);
+      const claimProxy = proxyList.length
+        ? proxyList[(round - 1) % proxyList.length]
+        : (config.claimProxy || process.env.CLAIM_PROXY || process.env.CLAIM_PROXY_URL);
       if (claimProxy) {
         log(`🌐 Gọi claimTrial qua proxy: ${claimProxy}`);
         claimResult = await curlClaimTrial(auth, param, claimProxy);

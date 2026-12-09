@@ -31,6 +31,20 @@ export CLAIM_PROXY=socks4://118.70.131.249:1080
 
 Captcha vẫn giải trực tiếp (không qua proxy) cho nhanh; chỉ request claim đi qua proxy.
 
+Có thể đưa cả danh sách để tự xoay vòng mỗi lần retry:
+
+```bash
+export CLAIM_PROXIES="socks4://ip1:1080,http://ip2:3128,socks5://ip3:1080"
+```
+
+Thu thập proxy free từ các nguồn công khai (ProxyScrape, TheSpeedX, monosans...) và test sống/chết:
+
+```bash
+node scripts/fetch-proxies.mjs --limit 300 --out proxies.txt
+```
+
+Lưu ý: proxy free tỉ lệ sống rất thấp (test thực tế: 2/160) và thường là datacenter nên dễ bị 3316. Với volume lớn nên dùng proxy residential trả phí hoặc chạy claim trên máy user.
+
 ## Web UI (dùng trên Android không cần cài gì)
 
 Mở thẳng URL của service (ví dụ `https://ctvm-production.up.railway.app`) trên Chrome/Android:
