@@ -17,6 +17,8 @@ const GLOBAL_SOURCES = [
   { url: 'https://raw.githubusercontent.com/monosans/proxy-list/main/proxies/socks5.txt', proto: 'socks5' },
   { url: 'https://api.proxyscrape.com/v2/?request=getproxies&protocol=http&timeout=8000&country=all&ssl=all&anonymity=all', proto: 'http' },
   { url: 'https://api.proxyscrape.com/v2/?request=getproxies&protocol=socks5&timeout=8000&country=all&ssl=all&anonymity=all', proto: 'socks5' },
+  { url: 'https://raw.githubusercontent.com/proxifly/free-proxy-list/main/proxies/all/data.txt', proto: 'auto' },
+  { url: 'https://raw.githubusercontent.com/hookzof/socks5_list/master/proxy.txt', proto: 'socks5' },
 ];
 
 const COUNTRY_SOURCES = country ? [
@@ -32,6 +34,7 @@ const COUNTRY_SOURCES = country ? [
     url: `https://raw.githubusercontent.com/proxifly/free-proxy-list/main/proxies/countries/${country}/data.txt`,
     proto: 'auto',
   },
+  { url: `http://pubproxy.com/api/proxy?country=${country}&format=txt&limit=20`, proto: 'auto' },
 ] : [];
 
 const SOURCES = country ? COUNTRY_SOURCES : GLOBAL_SOURCES;
@@ -99,5 +102,33 @@ async function worker() {
 }
 await Promise.all(Array.from({ length: CONCURRENCY }, worker));
 
-fs.writeFileSync(outFile, working.join('\n') + (working.length ? '\n' : ''));
-console.log(`\n✅ ${working.length}/${candidates.length} proxy sống -> ${outFile}`);
+let finalList = working;
+if (args.includes('--residential') && working.length) {
+  console.log('[asn] kiểm tra ISP...');
+  const ips = working.map((p) => p.replace(/^\w+:\/\//, '').split(':')[0]);
+  const rows = [];
+  for (let k = 0; k < ips.length; k += 100) {
+    const batch = ips.slice(k, k + 100);
+    try {
+      const res = await fetch('http://ip-api.com/batch?fields=query,isp,org,as,countryCode', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(batch),
+        signal: AbortSignal.timeout(20000),
+      });
+      rows.push(...(await res.json()));
+    } catch (e) { console.log('[asn] lỗi', e.message); }
+  }
+  const hosting = /cloud|hosting|server|data ?center|vps|digitalocean|amazon|google|microsoft|azure|ovh|hetzner|linode|contabo|leaseweb|alibaba|tencent/i;
+  const keep = new Set(rows.filter((r) => !hosting.test(`${r.isp} ${r.org} ${r.as}`)).map((r) => r.query));
+  finalList = working.filter((p) => keep.has(p.replace(/^\w+:\/\//, '').split(':')[0]));
+  console.log(`[asn] giữ ${finalList.length}/${working.length} proxy có vẻ residential`);
+  for (const p of finalList) {
+    const ip = p.replace(/^\w+:\/\//, '').split(':')[0];
+    const r = rows.find((x) => x.query === ip);
+    if (r) console.log(`[RES] ${p} ${r.countryCode} ${r.isp || r.org}`);
+  }
+}
+
+fs.writeFileSync(outFile, finalList.join('\n') + (finalList.length ? '\n' : ''));
+console.log(`\n✅ ${finalList.length}/${candidates.length} proxy dùng được -> ${outFile}`);
