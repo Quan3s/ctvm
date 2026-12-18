@@ -56,6 +56,22 @@ Mở thẳng URL của service (ví dụ `https://ctvm-production.up.railway.app
 
 Không cần cài APK/extension. File: `public/index.html`, serve bởi chính API server.
 
+## Share link stream (`/share`)
+
+Sau khi claim (hoặc tự động ngay trong `/claim-trial`), tạo link xem máy không cần login account:
+
+```bash
+curl -X POST http://localhost:3001/share \
+  -H "Content-Type: application/json" -H "x-api-key: asynctas" \
+  -d '{"account":"email@example.com|password123","shareHours":12}'
+# => { "ok": true, "equipmentId": "...", "padCode": "...", "shareToken": "...",
+#      "shareUrl": "https://cloud.vmoscloud.com/screen/share/<token>", ... }
+```
+
+- Claim trial tự tạo share 12h (đổi bằng `shareHours`, tắt bằng `{"share":false}` hoặc `CTVM_AUTO_SHARE=0`).
+- Máy đã có share thì tái dùng link cũ.
+- Share dùng `POST /padManage/v2/share/devices/current` + `POST /padManage/v2/share/create`.
+
 ## API
 
 Mặc định API key là `asynctas` nếu không set `API_KEY`/`API_KEYS`.

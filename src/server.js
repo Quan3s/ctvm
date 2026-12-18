@@ -5,7 +5,8 @@ import os from 'node:os';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { claimTrialForAccount, claimTrialCaptchaOnly, parseAccount } from './claim-trial.js';
+import { claimTrialForAccount, claimTrialCaptchaOnly, apiLoginForAccount, parseAccount } from './claim-trial.js';
+import { createShareForAccount } from './share.js';
 import { ProxyPool } from './proxy-pool.js';
 
 const app = express();
@@ -111,6 +112,25 @@ function requireKey(req, res, next) {
   next();
 }
 
+/** Claim xong thì tạo link stream share (best-effort, không làm fail claim). */
+async function attachShare(result, body = {}) {
+  if (!result?.ok || !result.claimed || !result.auth?.token) return result;
+  const wantShare = body.share === true || (body.share !== false && process.env.CTVM_AUTO_SHARE !== '0');
+  if (!wantShare) return result;
+  try {
+    result.share = await createShareForAccount(result.auth, {
+      hours: Number(body.shareHours || process.env.CTVM_SHARE_HOURS || 12),
+      equipmentId: body.shareEquipmentId,
+      padCode: body.sharePadCode,
+      attempts: Number(body.shareAttempts || 6),
+      delayMs: Number(body.shareDelayMs || 8000),
+    });
+  } catch (err) {
+    result.share = { ok: false, error: err.message || String(err) };
+  }
+  return result;
+}
+
 function parseAccountsFromBody(body) {
   if (!body) return [];
   if (Array.isArray(body)) return body;
@@ -148,7 +168,8 @@ app.get('/api', (_req, res) => {
     service: 'vmos-claim-api',
     endpoints: {
       'GET /health': 'status',
-      'POST /claim-trial': 'body: {account:"email|password"} or {email,password} or {accounts:[...]} ; header x-api-key',
+      'POST /claim-trial': 'body: {account:"email|password"} or {email,password} or {accounts:[...]}, share?, shareHours? ; header x-api-key',
+      'POST /share': 'body: {account:"email|password", shareHours?, equipmentId?, padCode?} -> link /screen/share/<token>',
     },
   });
 });
@@ -183,7 +204,7 @@ app.post(['/claim-trial', '/claim', '/trial'], requireKey, async (req, res) => {
     const email = parseAccount(accounts[0])?.email || null;
     try {
       const result = await enqueue(() => claimWithRetry(accounts[0], config, (m) => console.log(`[claim:${email}] ${m}`), claimTrialCaptchaOnly));
-      return res.json(result);
+      return res.json(await attachShare(result, req.body || {}));
     } catch (err) {
       return res.status(500).json({ ok: false, email, error: err.message || String(err) });
     }
@@ -257,7 +278,7 @@ app.post(['/claim-trial', '/claim', '/trial'], requireKey, async (req, res) => {
   if (accounts.length === 1) {
     try {
       const result = await enqueue(() => claimWithRetry(accounts[0], config, (m) => console.log(`[claim] ${m}`)));
-      return res.json(result);
+      return res.json(await attachShare(result, req.body || {}));
     } catch (err) {
       return res.status(500).json({ ok: false, email: parseAccount(accounts[0])?.email || null, error: err.message || String(err) });
     }
@@ -272,6 +293,28 @@ app.post(['/claim-trial', '/claim', '/trial'], requireKey, async (req, res) => {
   })));
   const ok = results.filter((r) => r && r.ok).length;
   return res.json({ ok: ok === results.length, total: results.length, success: ok, failed: results.length - ok, results });
+});
+
+// Tạo link share cho account đã claim trước đó.
+app.post(['/share', '/claim-share'], requireKey, async (req, res) => {
+  const body = req.body || {};
+  const account = body.account || (body.email && body.password ? { email: body.email, password: body.password } : null);
+  if (!parseAccount(account)) {
+    return res.status(400).json({ ok: false, error: 'Missing account. Use {"account":"email|password"}' });
+  }
+  try {
+    const auth = await apiLoginForAccount(account, (m) => console.log(`[share:${parseAccount(account).email}] ${m}`));
+    const share = await enqueue(() => createShareForAccount(auth, {
+      hours: Number(body.shareHours || process.env.CTVM_SHARE_HOURS || 12),
+      equipmentId: body.equipmentId,
+      padCode: body.padCode,
+      attempts: Number(body.attempts || 3),
+      delayMs: Number(body.delayMs || 5000),
+    }));
+    return res.json({ ok: true, email: parseAccount(account).email, ...share });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err.message || String(err) });
+  }
 });
 
 app.get('/captcha/:id', (req, res) => {

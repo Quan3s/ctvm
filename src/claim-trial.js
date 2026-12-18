@@ -199,6 +199,13 @@ async function launchObscura({ binaryPath, log = console.log } = {}) {
   };
 }
 
+/** Login API cho account email|password (dùng cho endpoint phụ như /share). */
+export async function apiLoginForAccount(accountInput, log = () => {}) {
+  const account = parseAccount(accountInput);
+  if (!account) throw new Error('Account không hợp lệ. Cần "email|password" hoặc {email,password}');
+  return apiLogin(account, log);
+}
+
 const API_BASE = 'https://api.vmoscloud.com/vcpcloud/api';
 
 /** Login bằng API thuần HTTP (không cần browser). */
@@ -623,7 +630,7 @@ export async function claimTrialForAccount(accountInput, config = {}, log = cons
         alreadyClaimed: true,
         claimResult: null,
         after: null,
-        auth: { userId: sessionAuth.userId || null, mobilePhone: sessionAuth.mobilePhone || null },
+        auth: { userId: sessionAuth.userId || null, token: sessionAuth.token || null, mobilePhone: sessionAuth.mobilePhone || null },
       };
     }
   }
@@ -924,17 +931,20 @@ export async function claimTrialForAccount(accountInput, config = {}, log = cons
         await sleep(500);
       }
       // 3316 = "Too many people are claiming" -> thử lại sau
-      if (claimTrialResult?.code === 3316 && round3316 < 2) {
+      if (claimTrialResult?.code === 3316 && round3316 < Math.max(0, Number(config.max3316Retries ?? 2))) {
         round3316++;
         log(`⏳ VMOS báo quá tải claim (3316) - thử lại lần ${round3316 + 1} sau 20s...`);
         claimTrialResult = null;
         reclicked = false;
         solvedClaim = 0;
         await sleep(20000);
+        // Reload để reset captcha widget: sau 3316 widget cũ có thể không còn slider.
+        await page.goto('https://cloud.vmoscloud.com/new-user-benefits', { waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => {});
+        await page.waitForFunction(() => !!document.querySelector('.nb-benefit-trial button'), { timeout: 15000 }).catch(() => {});
         await page.click('.nb-benefit-trial button', { delay: 50 }).catch(async () => {
           await page.evaluate(() => document.querySelector('.nb-benefit-trial button')?.click());
         });
-        log('🖱️ Click lại Claim now sau 3316...');
+        log('🖱️ Click lại Claim now sau 3316 (đã reload)...');
         continue;
       }
       done3316 = true;
@@ -960,7 +970,7 @@ export async function claimTrialForAccount(accountInput, config = {}, log = cons
       alreadyClaimed,
       claimResult: claimTrialResult,
       after,
-      auth: sessionAuth ? { userId: sessionAuth.userId || null, mobilePhone: sessionAuth.mobilePhone || null } : null,
+      auth: sessionAuth ? { userId: sessionAuth.userId || null, token: sessionAuth.token || null, mobilePhone: sessionAuth.mobilePhone || null } : null,
     };
   } finally {
     await browser.close().catch(() => {});
@@ -1128,7 +1138,7 @@ async function claimTrialCaptchaOnly(accountInput, config = {}, log = console.lo
     return {
       ok: true, email: account.email, claimed: true, alreadyClaimed: false,
       claimResult, after: null,
-      auth: { userId: auth.userId || null, mobilePhone: auth.mobilePhone || null },
+      auth: { userId: auth.userId || null, token: auth.token || null, mobilePhone: auth.mobilePhone || null },
     };
   } finally {
     await browser.close().catch(() => {});
